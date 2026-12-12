@@ -152,6 +152,8 @@ enum DevPreview {
                                                  note: "Context attached · Safari", screenshot: shot, screenshotSource: "Safari", targetIcon: messages)),
             ("Finishing", .init(phase: .transcribing, processingMessage: "Cleaning up transcript…")),
             ("Failed", .init(phase: .failed, errorMessage: "OpenRouter didn't answer in time. Your recording is saved: retry, or trash it.", showsRecoveryActions: true)),
+            ("Hidden (the eye): tucked into the notch", .init(phase: .recording, elapsed: 92, levels: levels, transcript: words, targetIcon: messages)),
+            ("Hidden, external display", .init(phase: .recording, elapsed: 92, levels: levels, transcript: words, targetIcon: messages)),
         ]
         let view = VStack(spacing: 22) {
             ForEach(states.indices, id: \.self) { i in
@@ -160,11 +162,13 @@ enum DevPreview {
                     // Odd rows: a MacBook (camera notch); even rows: an external display.
                     Color.black.opacity(0.35).frame(height: i.isMultiple(of: 2) ? 32 : 25).frame(maxWidth: .infinity)
                     if i.isMultiple(of: 2) {
-                        DictationIslandView(state: states[i].1, expanded: .constant(false), notchHeight: 32).fixedSize()
+                        DictationIslandView(state: states[i].1, expanded: .constant(false), notchHeight: 32,
+                                            collapsed: states[i].0.hasPrefix("Hidden")).fixedSize()
                         RoundedRectangle(cornerRadius: 9).fill(Color(white: 0.02)).frame(width: 186, height: 32)
                             .overlay(Circle().fill(Color(white: 0.12)).frame(width: 7, height: 7))
                     } else {
-                        DictationIslandView(state: states[i].1, expanded: .constant(false)).fixedSize().padding(.top, 33)
+                        DictationIslandView(state: states[i].1, expanded: .constant(false),
+                                            collapsed: states[i].0.hasPrefix("Hidden")).fixedSize().padding(.top, 33)
                     }
                     Text(states[i].0).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
                         .shadow(color: .black.opacity(0.5), radius: 3)
@@ -180,6 +184,87 @@ enum DevPreview {
         // In a hidden window: ImageRenderer leaves the transcript (a scroll view) blank.
         NSApplication.shared.setActivationPolicy(.prohibited)
         snapshot(view, size: NSHostingView(rootView: view).fittingSize, to: path)
+    }
+
+    /// `--render-island-morph out.png`: the eye's hide and show animations as filmstrips,
+    /// frame by frame, in a window off every screen.
+    @MainActor
+    static func renderIslandMorph(to path: String) {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        final class Model: ObservableObject { @Published var collapsed = false }
+        let model = Model()
+        struct Stage: View {
+            @ObservedObject var model: Model
+            let state: DictationIslandState
+            var body: some View {
+                ZStack(alignment: .top) {
+                    Color(white: 0.16)
+                    DictationIslandView(state: state, expanded: .constant(false), notchHeight: 32, collapsed: model.collapsed).fixedSize()
+                    RoundedRectangle(cornerRadius: 9).fill(Color(white: 0.02)).frame(width: 185, height: 32)
+                    Rectangle().fill(.red.opacity(0.6)).frame(width: 1)   // the notch's center line
+                }
+                .environment(\.colorScheme, .dark)
+            }
+        }
+        let levels: [CGFloat] = (0..<30).map { CGFloat(0.2 + 0.7 * abs(sin(Double($0) * 0.9))) }
+        let state = DictationIslandState(phase: .recording, elapsed: 92, levels: levels,
+                                         transcript: "Hey, so you know this thing at the top? Sometimes I need to see what's behind it.")
+        let size = NSSize(width: 560, height: 170)
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: size),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: Stage(model: model, state: state))
+        host.frame = NSRect(origin: .zero, size: size)
+        window.contentView = host
+        window.orderFrontRegardless()
+        func frames() -> [NSImage] {
+            (0..<8).map { _ in
+                RunLoop.main.run(until: Date().addingTimeInterval(0.008))
+                let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+                host.cacheDisplay(in: host.bounds, to: rep)
+                let image = NSImage(size: size); image.addRepresentation(rep); return image
+            }
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        model.collapsed = true
+        let hide = frames()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        model.collapsed = false
+        let show = frames()
+        let strip = HStack(alignment: .top, spacing: 16) {
+            ForEach(Array([("Hide", hide), ("Show", show)].enumerated()), id: \.offset) { _, pair in
+                VStack(spacing: 4) {
+                    Text(pair.0).font(.headline).foregroundStyle(.white)
+                    ForEach(pair.1.indices, id: \.self) { i in Image(nsImage: pair.1[i]) }
+                }
+            }
+        }
+        .padding(16).background(Color.black)
+        snapshot(strip, size: NSHostingView(rootView: strip).fittingSize, to: path)
+    }
+
+    /// `--demo-island`: the real Island, live at the top of the screen, as if you were
+    /// dictating (made-up levels and words, no microphone, nothing saved or pasted), to try
+    /// its buttons by hand or with agent-desktop. Never takes focus. Stop or 2 minutes quits.
+    @MainActor
+    static func demoIsland() {
+        NSApplication.shared.setActivationPolicy(.accessory)   // no Dock icon
+        UserDefaults.standard.removeObject(forKey: "dictationIslandCollapsed")
+        let state = AppState()
+        state.resetForRecording(deviceName: "Demo")
+        state.setTranscriptPreview(fullText: "Hey, so you know this thing at the top? Sometimes I need to see what's behind it.")
+        let overlay = OverlayWindowController(state: state)
+        overlay.onStop = { exit(0) }
+        overlay.show()
+        let start = Date()
+        Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                let t = Date().timeIntervalSince(start)
+                state.setElapsed(seconds: 92 + t)
+                state.pushLevel(Float(0.08 + 0.8 * abs(sin(t * 9.1) * sin(t * 3.7 + 1.3))))
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120) { exit(0) }
+        withExtendedLifetime(overlay) { NSApplication.shared.run() }
     }
 
     /// The Recordings tab (RecordingCards.swift, not in the drawer yet): the panel as it would

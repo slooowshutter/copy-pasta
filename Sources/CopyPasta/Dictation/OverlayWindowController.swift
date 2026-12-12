@@ -22,6 +22,7 @@ final class OverlayWindowController {
         @Published var targetIcon: NSImage?
         /// The camera notch's height on this screen, nil without one (see DictationIslandView).
         @Published var notchHeight: CGFloat?
+        @Published var notchWidth: CGFloat = 185
         /// Space above the Island: below the menu bar on a screen without a notch.
         @Published var topGap: CGFloat = 0
     }
@@ -38,6 +39,9 @@ final class OverlayWindowController {
         if !panel.isVisible, let screen = NSScreen.main ?? NSScreen.screens.first {
             let notch = screen.safeAreaInsets.top
             presence.notchHeight = notch > 0 ? notch : nil
+            if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+                presence.notchWidth = right.minX - left.maxX
+            }
             // Below the menu bar where there's no notch to hang from.
             presence.topGap = notch > 0 ? 0 : (screen.frame.maxY - screen.visibleFrame.maxY) + 8
             // One fixed size, big enough for every state (the transcript open included):
@@ -106,9 +110,14 @@ private struct IslandHost: View {
     @ObservedObject var presence: OverlayWindowController.Presence
     let actions: DictationIslandActions
     @State private var expanded = false
+    /// Remembered: hidden once, it stays tucked into the notch for the next dictations too.
+    @AppStorage("dictationIslandCollapsed") private var collapsed = false
 
     var body: some View {
-        DictationIslandView(state: islandState, actions: actions, expanded: $expanded, notchHeight: presence.notchHeight)
+        var actions = actions
+        actions.toggleCollapsed = { collapsed.toggle() }
+        return DictationIslandView(state: islandState, actions: actions, expanded: $expanded,
+                                   notchHeight: presence.notchHeight, notchWidth: presence.notchWidth, collapsed: collapsed)
             .fixedSize()
             // Grows out of the top edge (the notch) and shrinks back into it.
             .scaleEffect(presence.visible ? 1 : 0.5, anchor: .top)

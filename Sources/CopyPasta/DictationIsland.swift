@@ -5,7 +5,7 @@ import SwiftUI
 // capsule that hangs from the top-center of the screen (from the notch, on a MacBook) and
 // grows to fit what it has to say. It keeps every control SuperSamuel's window had: stop,
 // add a screenshot as context, retry or trash a failed recording, and the full transcript
-// (click the words to open it).
+// (click the words to open it). The eye tucks it into the notch, to see what's under it.
 
 /// Everything the Island shows, as plain values (the dictation engine's state maps to it).
 struct DictationIslandState: Equatable {
@@ -44,6 +44,8 @@ struct DictationIslandActions {
     var clearScreenshot: () -> Void = {}
     var retry: () -> Void = {}
     var delete: () -> Void = {}
+    /// The eye: tucks the Island into the notch, or brings it back.
+    var toggleCollapsed: () -> Void = {}
 }
 
 struct DictationIslandView: View {
@@ -56,11 +58,78 @@ struct DictationIslandView: View {
     /// Island floats as a pill just below the menu bar instead (hanging over the menu
     /// bar there looked like a stray black block).
     var notchHeight: CGFloat? = nil
+    /// The notch's width, which the tucked Island wraps around.
+    var notchWidth: CGFloat = 185
+    /// Tucked away (the eye), so you can see what's under it. A failure still shows in full.
+    var collapsed = false
+    /// The clock and the eye glide between the full Island and the notch.
+    @Namespace private var morph
 
     private static let recRed = Color(red: 1, green: 0.27, blue: 0.23)
     private static let levelOrange = Color(red: 1, green: 0.62, blue: 0.04)
 
+    private var isCollapsed: Bool { collapsed && state.phase != .failed }
+
     var body: some View {
+        // The two layouts overlap, centered, while one fades into the other, and the black
+        // shape morphs between their sizes, clipping them: it shrinks into the notch and
+        // grows back out of it, without sliding sideways.
+        ZStack(alignment: .top) {
+            if isCollapsed {
+                compact.transition(.opacity.animation(.easeOut(duration: 0.16)))
+            } else {
+                full.transition(.opacity.animation(.easeOut(duration: 0.16)))
+            }
+        }
+        .frame(width: isCollapsed ? compactWidth : fullWidth, height: isCollapsed ? compactHeight : nil, alignment: .top)
+        .background { shape }
+        .mask { shape }
+        .shadow(color: .black.opacity(isCollapsed ? 0.25 : 0.4), radius: isCollapsed ? 8 : 16, y: isCollapsed ? 3 : 6)
+        .foregroundStyle(.white)
+        .animation(.spring(duration: 0.42, bounce: 0.18), value: state.phase)
+        .animation(.spring(duration: 0.42, bounce: 0.18), value: showsTranscript)
+        .animation(.spring(duration: 0.42, bounce: 0.18), value: expanded)
+        .animation(.spring(duration: 0.42, bounce: 0.18), value: isCollapsed)
+    }
+
+    // MARK: Tucked away
+
+    /// How far the tucked Island reaches past each side of the notch.
+    private static let wing: CGFloat = 64
+
+    /// Just the notch, a little wider: what's happening on its left, the eye that brings the
+    /// Island back on its right (a click anywhere on it does too). No notch: a small pill.
+    private var compact: some View {
+        HStack(spacing: 8) {
+            compactStatus
+            Spacer(minLength: 0)
+            RoundButton(symbol: "eye", help: "Show the Island", diameter: 22, action: actions.toggleCollapsed)
+                .matchedGeometryEffect(id: "eye", in: morph, properties: .position)
+        }
+        .padding(.leading, notchHeight == nil ? 12 : 10 + IslandShape.ear)
+        .padding(.trailing, notchHeight == nil ? 5 : 5 + IslandShape.ear)
+        .frame(width: compactWidth, height: compactHeight)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: actions.toggleCollapsed)
+        .help("Show the Island")
+    }
+
+    @ViewBuilder private var compactStatus: some View {
+        switch state.phase {
+        case .recording:
+            HStack(spacing: 6) {
+                RecordingDot(size: 7)
+                Text(Self.time(state.elapsed)).font(.system(size: 12, weight: .semibold)).monospacedDigit()
+            }
+            .matchedGeometryEffect(id: "clock", in: morph, properties: .position)
+        case .transcribing: Spinner(size: 12)
+        case .ready, .failed:
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color(red: 0.19, green: 0.82, blue: 0.35))
+        }
+    }
+
+    private var full: some View {
         VStack(alignment: .leading, spacing: 0) {
             topRow.frame(height: 40)
             if showsTranscript { transcriptArea }
@@ -75,22 +144,22 @@ struct DictationIslandView: View {
         }
         .padding(.horizontal, 16 + (notchHeight == nil ? 0 : IslandShape.ear))
         .padding(.top, notchHeight ?? 0)
-        .frame(width: width + (notchHeight == nil ? 0 : 2 * IslandShape.ear), alignment: .leading)
-        // With a notch: flush with the top of the screen, joined to it by two small curved
-        // "ears", so it reads as the notch itself growing down (and is black like it).
-        .background {
-            if notchHeight == nil {
-                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.black)
-            } else {
-                IslandShape().fill(.black)
-            }
-        }
-        .shadow(color: .black.opacity(0.4), radius: 16, y: 6)
-        .foregroundStyle(.white)
-        .animation(.spring(duration: 0.42, bounce: 0.18), value: state.phase)
-        .animation(.spring(duration: 0.42, bounce: 0.18), value: showsTranscript)
-        .animation(.spring(duration: 0.42, bounce: 0.18), value: expanded)
+        .frame(width: fullWidth, alignment: .leading)
     }
+
+    /// With a notch: flush with the top of the screen, joined to it by two small curved
+    /// "ears", so it reads as the notch itself growing down (and is black like it).
+    @ViewBuilder private var shape: some View {
+        if notchHeight == nil {
+            RoundedRectangle(cornerRadius: isCollapsed ? 15 : 22, style: .continuous).fill(.black)
+        } else {
+            IslandShape(radius: isCollapsed ? 10 : 22).fill(.black)
+        }
+    }
+
+    private var fullWidth: CGFloat { width + (notchHeight == nil ? 0 : 2 * IslandShape.ear) }
+    private var compactWidth: CGFloat { notchHeight == nil ? 112 : notchWidth + 2 * (Self.wing + IslandShape.ear) }
+    private var compactHeight: CGFloat { notchHeight ?? 30 }
 
     private var width: CGFloat {
         switch state.phase {
@@ -111,10 +180,14 @@ struct DictationIslandView: View {
         HStack(spacing: 10) {
             switch state.phase {
             case .recording:
-                RecordingDot()
-                Text(Self.time(state.elapsed)).font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                HStack(spacing: 10) {
+                    RecordingDot()
+                    Text(Self.time(state.elapsed)).font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                }
+                .matchedGeometryEffect(id: "clock", in: morph, properties: .position)
                 Spacer(minLength: 8)
                 Levels(levels: Array(state.levels.suffix(26)), color: Self.levelOrange)
+                hideButton
                 screenshotControl
                 if let icon = state.targetIcon {
                     Image(nsImage: icon).resizable().interpolation(.high).frame(width: 22, height: 22)
@@ -124,6 +197,7 @@ struct DictationIslandView: View {
                 Spinner(size: 14)
                 Text(state.processingMessage ?? "Transcribing…").font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 8)
+                hideButton
                 RoundButton(symbol: "xmark", help: "Cancel", action: actions.stop)
             case .failed:
                 Image(systemName: "exclamationmark.circle.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(.orange)
@@ -138,6 +212,12 @@ struct DictationIslandView: View {
                 RoundButton(symbol: "xmark", help: "Dismiss", action: actions.stop)
             }
         }
+    }
+
+    private var hideButton: some View {
+        RoundButton(symbol: "eye.slash", help: "Hide, to see what's under it (keeps recording). The eye by the notch brings it back.",
+                    action: actions.toggleCollapsed)
+            .matchedGeometryEffect(id: "eye", in: morph, properties: .position)
     }
 
     /// "Add the screen as context" while recording; once attached, its thumbnail (click
@@ -254,6 +334,10 @@ private struct LiveTranscript: View {
 struct IslandShape: Shape {
     static let ear: CGFloat = 9
     var radius: CGFloat = 22
+    var animatableData: CGFloat {
+        get { radius }
+        set { radius = newValue }
+    }
 
     func path(in rect: CGRect) -> Path {
         let e = Self.ear, r = min(radius, (rect.height) / 2)
@@ -273,11 +357,12 @@ struct IslandShape: Shape {
 }
 
 private struct RecordingDot: View {
+    var size: CGFloat = 8
     @State private var dim = false
     var body: some View {
         Circle().fill(Color(red: 1, green: 0.27, blue: 0.23))
-            .frame(width: 8, height: 8)
-            .background(Circle().fill(Color(red: 1, green: 0.27, blue: 0.23).opacity(0.25)).frame(width: 14, height: 14))
+            .frame(width: size, height: size)
+            .background(Circle().fill(Color(red: 1, green: 0.27, blue: 0.23).opacity(0.25)).frame(width: size + 6, height: size + 6))
             .opacity(dim ? 0.4 : 1)
             .onAppear { withAnimation(.easeInOut(duration: 0.8).repeatForever()) { dim = true } }
     }
@@ -301,13 +386,14 @@ private struct RoundButton: View {
     let symbol: String
     let help: String
     var tint: Color = .white
+    var diameter: CGFloat = 24
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(tint)
-                .frame(width: 24, height: 24)
+                .frame(width: diameter, height: diameter)
                 .background(Circle().fill(.white.opacity(0.12)))
         }
         .buttonStyle(.plain)

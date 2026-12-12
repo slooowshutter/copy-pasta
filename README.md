@@ -93,9 +93,9 @@ Both use [OpenRouter](https://openrouter.ai). Paste your key in **Settings › A
 
 ## Dictation
 
-Press **`⌥⇧⌘Space`** in any app and talk; press it again to stop. The Island at the top of the screen shows the recording, and the text as you speak if live transcription is on. When you stop, CopyPasta pastes the transcript into the app you were in (it's also on the clipboard). While recording you can attach a screenshot of that app as context, so names on screen are spelled right.
+Press **`⌥⇧⌘Space`** in any app and talk; press it again to stop. The Island at the top of the screen shows the recording, and the text as you speak if live transcription is on. When you stop, CopyPasta pastes the transcript into the app you were in (it's also on the clipboard). While recording you can attach a screenshot of that app as context, so names on screen are spelled right. To see what's under the Island, click its eye: it tucks into the notch (the timer on the left, the eye on the right to bring it back) and stays that way until you click the eye again.
 
-![The dictation Island: recording, words coming in, screen attached, finishing, failed](docs/images/dictation-island.jpg)
+![The dictation Island: recording, words coming in, screen attached, finishing, failed, hidden with the eye](docs/images/dictation-island.jpg)
 
 It needs an [OpenRouter](https://openrouter.ai) key, the same one Copy Tricks uses, and live transcription (text while you speak) also needs an **OpenAI** key: paste both in **Settings › API Keys**. Both keys stay on this Mac, in files only you can read. Optional text cleanup has a model edit the transcript (fillers, punctuation) with instructions you can change, and a personal dictionary helps with names and jargon.
 
@@ -148,6 +148,8 @@ swift build
 .build/debug/CopyPasta --render-panel panel.png
 .build/debug/CopyPasta --render-recordings recordings.png   # + recordings-states.png
 .build/debug/CopyPasta --render-tricks tricks.png           # + tricks-island.png (dictation), tricks-inline.png
+.build/debug/CopyPasta --render-island-morph morph.png      # the eye's hide/show animation, frame by frame
+.build/debug/CopyPasta --demo-island                        # the live Island at the top of the screen, no mic (2 min)
 .build/debug/CopyPasta --render-settings settings.png --pane Dictation --tall   # sample values, not yours
 .build/debug/CopyPasta --check-migration     # Pastey → CopyPasta move, on throwaway folders
 .build/debug/CopyPasta --check-copy-tricks   # language detection, whitespace handling

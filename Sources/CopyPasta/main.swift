@@ -49,6 +49,13 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-tricks"), i + 1 < Comm
     MainActor.assumeIsolated { DevPreview.renderTricks(to: CommandLine.arguments[i + 1]) }
     exit(0)
 }
+if let i = CommandLine.arguments.firstIndex(of: "--render-island-morph"), i + 1 < CommandLine.arguments.count {
+    MainActor.assumeIsolated { DevPreview.renderIslandMorph(to: CommandLine.arguments[i + 1]) }
+    exit(0)
+}
+if CommandLine.arguments.contains("--demo-island") {
+    MainActor.assumeIsolated { DevPreview.demoIsland() }
+}
 if CommandLine.arguments.contains("--check-migration") {
     RenameMigration.selfCheck()
     exit(0)
