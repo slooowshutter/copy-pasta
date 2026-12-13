@@ -52,12 +52,6 @@ enum PersonalDictionary {
     }
 }
 
-enum RealtimeTranscriptionAvailability: Equatable {
-    case disabled
-    case missingOpenAIAPIKey
-    case available
-}
-
 /// Dictation's settings. They live in CopyPasta's defaults under "dictation."-prefixed
 /// keys, so they can't collide with CopyPasta's own (SuperSamuelImport copies SuperSamuel's
 /// settings into these keys once). The OpenRouter key is the one Copy Tricks uses too.
@@ -69,6 +63,7 @@ final class SettingsStore {
         static let prefix = "dictation."
         static let autoPaste = prefix + "autoPaste"
         static let restoreClipboard = prefix + "restoreClipboard"
+        static let dictationProvider = prefix + "provider"
         static let realtimeTranscriptionEnabled = prefix + "realtimeTranscriptionEnabled"
         static let transcriptionDelay = prefix + "realtimeTranscriptionDelay"
         static let personalDictionary = prefix + "personalDictionary"
@@ -87,16 +82,19 @@ final class SettingsStore {
     private let defaults: UserDefaults
     private let openRouterCredentials: SharedAPIKey
     private let openAICredentials: SharedAPIKey
+    private let geminiCredentials: SharedAPIKey
     private(set) var credentialSaveError: String?
 
     init(
         defaults: UserDefaults = .standard,
         credentials: SharedAPIKey = .openRouter,
-        openAICredentials: SharedAPIKey = .openAI
+        openAICredentials: SharedAPIKey = .openAI,
+        geminiCredentials: SharedAPIKey = .gemini
     ) {
         self.defaults = defaults
         self.openRouterCredentials = credentials
         self.openAICredentials = openAICredentials
+        self.geminiCredentials = geminiCredentials
         replaceLegacyPrompts()
         migrateCleanupModel()
         registerDefaults()
@@ -111,6 +109,38 @@ final class SettingsStore {
     var restoreClipboard: Bool {
         get { defaults.bool(forKey: Keys.restoreClipboard) }
         set { defaults.set(newValue, forKey: Keys.restoreClipboard) }
+    }
+
+    var dictationProvider: DictationProvider {
+        get {
+            if let value = defaults.string(forKey: Keys.dictationProvider),
+               let provider = DictationProvider(rawValue: value) { return provider }
+            // Existing installations can keep using their keys until Gemini is set up.
+            if hasGeminiAPIKey { return .gemini }
+            return hasOpenAIAPIKey || hasOpenRouterAPIKey ? .openAI : .gemini
+        }
+        set { defaults.set(newValue.rawValue, forKey: Keys.dictationProvider) }
+    }
+
+    var geminiAPIKey: String {
+        get { geminiCredentials.read() ?? "" }
+        set {
+            do {
+                let hadKey = hasGeminiAPIKey
+                try geminiCredentials.write(newValue)
+                credentialSaveError = nil
+                // Key files can outlive preferences. Clearing a key must never reroute audio.
+                if defaults.object(forKey: Keys.dictationProvider) == nil, hadKey || hasGeminiAPIKey {
+                    dictationProvider = .gemini
+                }
+            } catch {
+                credentialSaveError = "Could not save Gemini API key: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    var hasGeminiAPIKey: Bool {
+        !geminiAPIKey.isEmpty
     }
 
     var openRouterAPIKey: String {
@@ -211,22 +241,6 @@ final class SettingsStore {
 
     var hasOpenAIAPIKey: Bool {
         !openAIAPIKey.isEmpty
-    }
-
-    var canUseRealtimeGPTTranscribe: Bool {
-        realtimeTranscriptionAvailability == .available
-    }
-
-    var realtimeTranscriptionAvailability: RealtimeTranscriptionAvailability {
-        guard realtimeTranscriptionEnabled else {
-            return .disabled
-        }
-
-        guard hasOpenAIAPIKey else {
-            return .missingOpenAIAPIKey
-        }
-
-        return .available
     }
 
     private func registerDefaults() {

@@ -26,6 +26,8 @@ struct ClipItem: Identifiable, Equatable {
     let pixelH: Int
     /// Its name (⌘T), shown in the header instead of the kind; nil = none.
     var title: String? = nil
+    /// Where this copy lives. A history card and its pins have separate ids and titles.
+    var boardID: Int64?
 
     static func == (lhs: ClipItem, rhs: ClipItem) -> Bool { lhs.id == rhs.id }
 }
@@ -57,7 +59,7 @@ struct Capture {
 /// ponytail: single-connection SQLite on the main thread. Fine for a clipboard
 /// manager's write rate; move to a queue if it ever isn't.
 final class DB {
-    static let shared = DB()
+    static let shared = DB(path: supportDir.appendingPathComponent("copypasta.db").path)
 
     static let supportDir: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -74,8 +76,8 @@ final class DB {
 
     private var db: OpaquePointer?
 
-    private init() {
-        sqlite3_open(DB.supportDir.appendingPathComponent("copypasta.db").path, &db)
+    init(path: String) {
+        sqlite3_open(path, &db)
         exec("PRAGMA journal_mode=WAL")
         exec("""
         CREATE TABLE IF NOT EXISTS items (
@@ -108,6 +110,7 @@ final class DB {
         // Migration from v0.1 schema; errors (column already exists) are ignored.
         exec("ALTER TABLE items ADD COLUMN board_id INTEGER")
         exec("ALTER TABLE items ADD COLUMN title TEXT")
+        exec("ALTER TABLE items ADD COLUMN pin_position INTEGER")
         // Repair board items whose ":b<board>" hash suffix an earlier text edit dropped
         // (see updateText). OR IGNORE: if the repaired hash already exists, leave the row.
         exec("UPDATE OR IGNORE items SET content_hash = content_hash || ':b' || board_id WHERE board_id IS NOT NULL AND instr(content_hash, ':b') = 0")
@@ -115,6 +118,7 @@ final class DB {
         // board's items meant reading every row's board_id, the last column, past its
         // picture: all the thumbnails, about 100 MB with a few thousand items.)
         exec("CREATE INDEX IF NOT EXISTS idx_items_board_created ON items(board_id, created_at DESC)")
+        exec("CREATE INDEX IF NOT EXISTS idx_pin_order ON items(board_id, \(Self.pinOrder)) WHERE board_id IS NOT NULL")
         createSearchIndex()
 
         // Search matches like the old in-memory filter did (localized, case-insensitive;
@@ -128,6 +132,8 @@ final class DB {
             sqlite3_result_int(ctx, found ? 1 : 0)
         }, nil, nil, nil)
     }
+
+    deinit { sqlite3_close(db) }
 
     /// Search: a trigram index of the text, the title and the source app's name, so any part of a word
     /// is found without reading every item (that took 70-90 ms per keystroke with 5,000).
@@ -277,39 +283,48 @@ final class DB {
         return sqlite3_step(stmt) == SQLITE_DONE
     }
 
-    /// boardID nil = the rolling clipboard history; otherwise items pinned to that board.
-    /// A non-empty `query` filters every row (text or source app), not just one page.
+    // SQLite puts NULLs first. Newly pinned cards arrive at the front in date
+    // order, and boards that haven't been rearranged keep their original order.
+    private static let pinOrder = "pin_position ASC, created_at DESC, id DESC"
+
+    /// Browsing stays in one tab. A search covers history and every pinboard,
+    /// with exact titles first, then partial titles, then text and app matches.
     func recent(boardID: Int64? = nil, matching query: String = "", limit: Int = 200, offset: Int = 0) -> [ClipItem] {
-        var conditions = [boardID == nil ? "board_id IS NULL" : "board_id = ?"]
-        let indexed = hasSearchIndex && query.count >= 3   // trigrams: 3 characters at least
-        if indexed {
-            conditions.append("id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)")
-        } else if !query.isEmpty {
-            conditions.append("(copypasta_contains(plain_text, ?) OR copypasta_contains(source_app_name, ?) OR copypasta_contains(title, ?))")
+        let indexed = hasSearchIndex && query.count >= 3
+        let filter: String
+        let order: String
+        if query.isEmpty {
+            filter = boardID == nil ? "board_id IS NULL" : "board_id = ?"
+            order = boardID == nil ? "created_at DESC, id DESC" : Self.pinOrder
+        } else {
+            // ?1 is literal text, ?2 is the quoted FTS phrase. Rank before paging.
+            filter = indexed
+                ? "id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?2)"
+                : "copypasta_contains(title, ?1) OR copypasta_contains(plain_text, ?1) OR copypasta_contains(source_app_name, ?1)"
+            order = """
+            CASE WHEN title = ?1 COLLATE NOCASE THEN 0
+                 WHEN copypasta_contains(title, ?1) THEN 1 ELSE 2 END,
+            created_at DESC, id DESC
+            """
         }
         let sql = """
         SELECT id, created_at, kind, plain_text, rtf, html, image_path, thumb, file_paths,
-               source_bundle_id, source_app_name, content_hash, char_count, pixel_w, pixel_h, title
-        FROM items WHERE \(conditions.joined(separator: " AND "))
-        ORDER BY created_at DESC LIMIT ? OFFSET ?
+               source_bundle_id, source_app_name, content_hash, char_count, pixel_w, pixel_h, title, board_id
+        FROM items WHERE \(filter)
+        ORDER BY \(order) LIMIT ? OFFSET ?
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(stmt) }
-        var idx: Int32 = 1
-        if let boardID {
-            sqlite3_bind_int64(stmt, idx, boardID)
-            idx += 1
+        if !query.isEmpty {
+            bind(stmt, 1, query)
+            if indexed { bind(stmt, 2, Self.searchPhrase(query)) }
+        } else if let boardID {
+            sqlite3_bind_int64(stmt, 1, boardID)
         }
-        if indexed {
-            bind(stmt, idx, Self.searchPhrase(query))
-            idx += 1
-        } else if !query.isEmpty {
-            for i in 0..<3 { bind(stmt, idx + Int32(i), query) }
-            idx += 3
-        }
-        sqlite3_bind_int64(stmt, idx, Int64(limit))
-        sqlite3_bind_int64(stmt, idx + 1, Int64(offset))
+        let last = sqlite3_bind_parameter_count(stmt)
+        sqlite3_bind_int64(stmt, last - 1, Int64(limit))
+        sqlite3_bind_int64(stmt, last, Int64(offset))
         var items: [ClipItem] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             items.append(ClipItem(
@@ -328,7 +343,8 @@ final class DB {
                 charCount: Int(sqlite3_column_int64(stmt, 12)),
                 pixelW: Int(sqlite3_column_int64(stmt, 13)),
                 pixelH: Int(sqlite3_column_int64(stmt, 14)),
-                title: columnText(stmt, 15)
+                title: columnText(stmt, 15),
+                boardID: sqlite3_column_type(stmt, 16) == SQLITE_NULL ? nil : sqlite3_column_int64(stmt, 16)
             ))
         }
         return items
@@ -502,6 +518,46 @@ final class DB {
     func pin(_ item: ClipItem, to boardID: Int64) {
         // per-board hash → re-pin dedups within the board
         upsert(capture(of: item, hash: Self.baseHash(item.contentHash) + ":b\(boardID)"), boardID: boardID)
+    }
+
+    /// Commit the drop in one transaction. Copy dates and search ranking stay intact.
+    func savePinOrder(_ ids: [Int64], on boardID: Int64) -> Bool {
+        guard !ids.isEmpty else { return false }
+        guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { return false }
+        var committed = false
+        defer { if !committed { exec("ROLLBACK") } }
+
+        // The drawer can have just the first page. Keep the rest behind it
+        // without fetching their thumbnails, and reject a stale or mixed list.
+        var read: OpaquePointer?
+        let query = "SELECT id, pin_position FROM items WHERE board_id = ? ORDER BY \(Self.pinOrder)"
+        guard sqlite3_prepare_v2(db, query, -1, &read, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(read) }
+        sqlite3_bind_int64(read, 1, boardID)
+        var current: [Int64] = []
+        var positions: [Int64: Int64] = [:]
+        while sqlite3_step(read) == SQLITE_ROW {
+            let id = sqlite3_column_int64(read, 0)
+            current.append(id)
+            if sqlite3_column_type(read, 1) != SQLITE_NULL { positions[id] = sqlite3_column_int64(read, 1) }
+        }
+        guard sqlite3_reset(read) == SQLITE_OK, current.count >= ids.count,
+              Set(current.prefix(ids.count)) == Set(ids) else { return false }
+        current.replaceSubrange(0..<ids.count, with: ids)
+
+        var stmt: OpaquePointer?
+        let sql = "UPDATE items SET pin_position = ? WHERE id = ? AND board_id = ?"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 3, boardID)
+        for (index, id) in current.enumerated() where positions[id] != Int64(index) {
+            sqlite3_bind_int64(stmt, 1, Int64(index))
+            sqlite3_bind_int64(stmt, 2, id)
+            guard sqlite3_step(stmt) == SQLITE_DONE, sqlite3_changes(db) == 1 else { return false }
+            sqlite3_reset(stmt)
+        }
+        committed = sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK
+        return committed
     }
 
     /// Copying an item out of the panel moves it to the top of history, like a fresh

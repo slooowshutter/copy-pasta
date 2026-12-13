@@ -1,23 +1,6 @@
 import AVFoundation
 import Foundation
 
-enum RealtimeAudioCaptureError: LocalizedError {
-    case alreadyRunning
-    case inputUnavailable
-    case unsupportedFormat
-
-    var errorDescription: String? {
-        switch self {
-        case .alreadyRunning:
-            return "Realtime audio capture is already running."
-        case .inputUnavailable:
-            return "The microphone is unavailable for realtime transcription."
-        case .unsupportedFormat:
-            return "The microphone audio could not be converted for realtime transcription."
-        }
-    }
-}
-
 /// The tap writes on the audio thread; health checks read on the main thread. Silent PCM
 /// counts as arriving audio, and a gap remains recorded even after samples start arriving again.
 final class RealtimeSampleMonitor: @unchecked Sendable {
@@ -55,17 +38,29 @@ final class RealtimeSampleMonitor: @unchecked Sendable {
     }
 }
 
-/// Owns conversion and delivery together so Stop can wait for an in-flight conversion and
-/// synchronously deliver its samples before the controller detaches the live session.
+/// Coalesce delivery to the main actor. If it stalls, stop streaming rather than building
+/// an unbounded queue or silently joining disconnected fragments of audio.
 final class RealtimeAudioDeliveryBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var chunks: [Data] = []
     private var acceptingAudio = true
+    private var bufferedBytes = 0
+    private var interrupted = false
+    var hasDroppedAudio: Bool { lock.withLock { interrupted } }
+
+    func interrupt() {
+        lock.withLock { interrupted = true }
+    }
 
     func enqueue(_ makeData: () -> Data?) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard acceptingAudio, let data = makeData(), !data.isEmpty else { return false }
+        guard acceptingAudio, !interrupted, let data = makeData(), !data.isEmpty else { return false }
+        guard bufferedBytes + data.count <= 240_000 else { // Five seconds of 24 kHz mono PCM.
+            interrupted = true
+            return false
+        }
+        bufferedBytes += data.count
         let needsDelivery = chunks.isEmpty
         chunks.append(data)
         return needsDelivery
@@ -77,194 +72,253 @@ final class RealtimeAudioDeliveryBuffer: @unchecked Sendable {
         if finishing { acceptingAudio = false }
         let result = chunks
         chunks.removeAll(keepingCapacity: false)
+        bufferedBytes = 0
         return result
     }
 }
 
-/// A PCM sidecar for live transcription. Any restart makes its transcript incomplete;
-/// the separate AAC recorder remains the source for the saved-audio fallback.
 @MainActor
-final class RealtimeAudioCaptureService {
-    static let sampleRate: Double = 24_000
+protocol LiveAudioInput: AnyObject {
+    var format: AVAudioFormat { get }
+    var isRunning: Bool { get }
+    func start(onBuffer: @escaping @Sendable (AVAudioPCMBuffer, Int64?) -> Void,
+               onInterruption: @escaping @Sendable () -> Void) throws
+    func stop()
+}
 
-    private var engine: AVAudioEngine?
-    private var configurationObserver: NSObjectProtocol?
-    private var sampleMonitor: RealtimeSampleMonitor?
-    private var onChunk: (@MainActor (Data) -> Void)?
-    private var deliveryBuffer: RealtimeAudioDeliveryBuffer?
-    private var retryAfter: TimeInterval = 0
-    private(set) var hasDiscontinuity = false
-    var onDiscontinuity: ((String) -> Void)?
+@MainActor
+final class EngineAudioInput: LiveAudioInput {
+    private let engine = AVAudioEngine()
+    private var observer: NSObjectProtocol?
+    var format: AVAudioFormat { engine.inputNode.outputFormat(forBus: 0) }
+    var isRunning: Bool { engine.isRunning }
 
-    var isRunning: Bool {
-        engine?.isRunning == true
-    }
-
-    func start(onChunk: @escaping @MainActor (Data) -> Void) throws {
-        guard self.onChunk == nil else {
-            throw RealtimeAudioCaptureError.alreadyRunning
+    func start(onBuffer: @escaping @Sendable (AVAudioPCMBuffer, Int64?) -> Void,
+               onInterruption: @escaping @Sendable () -> Void) throws {
+        engine.inputNode.installTap(onBus: 0, bufferSize: 2_048, format: format) { @Sendable buffer, time in
+            onBuffer(buffer, time.isSampleTimeValid ? time.sampleTime : nil)
         }
-        hasDiscontinuity = false
-        retryAfter = 0
-        self.onChunk = onChunk
-        do {
-            try startEngine()
-        } catch {
-            self.onChunk = nil
-            throw error
-        }
-    }
-
-    /// Call while recording to detect an engine that stops or ceases delivering PCM.
-    func checkHealth() {
-        guard onChunk != nil else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now >= retryAfter else { return }
-        if !isRunning || sampleMonitor?.hasDiscontinuity(at: now) == true {
-            rebuildCapturePath(message: "Live microphone audio was interrupted. The saved recording will be used when you stop.")
+        engine.prepare()
+        try engine.start()
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { @Sendable _ in
+            // Only signal the interruption here. The controller tears down on its own queue.
+            onInterruption()
         }
     }
 
     func stop() {
-        stopEngine()
-        onChunk = nil
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+    }
+}
+
+/// A single microphone timeline supplies both local recovery and live transcription.
+/// Disconnecting the network consumer never stops the recorder.
+@MainActor
+final class RealtimeAudioCaptureService: AudioRecording {
+    let url: URL
+    private let input: any LiveAudioInput
+    private let writer: CaptureWriter
+    weak var delegate: (any AVAudioRecorderDelegate)?
+    var isMeteringEnabled = true
+    var isRecording: Bool { input.isRunning }
+    var currentTime: TimeInterval { writer.duration }
+    var interruption: String? { writer.interruption }
+    var liveCaptureInterrupted: Bool { writer.liveInterrupted || interruption != nil }
+
+    init(url: URL, input: any LiveAudioInput, sampleRate: Double,
+         onChunk: @escaping @MainActor (Data) -> Void) throws {
+        self.url = url
+        self.input = input
+        let format = input.format
+        guard format.channelCount > 0, format.sampleRate > 0 else {
+            throw AudioCaptureError.inputUnavailable
+        }
+        writer = try CaptureWriter(url: url, format: format, sampleRate: sampleRate, onChunk: onChunk)
     }
 
-    private func startEngine() throws {
-        guard onChunk != nil else { return }
-        let engine = AVAudioEngine()
-        let inputNode = engine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
-        guard inputFormat.channelCount > 0, inputFormat.sampleRate > 0 else {
-            throw RealtimeAudioCaptureError.inputUnavailable
-        }
-        guard let outputFormat = AVAudioFormat(
-            commonFormat: .pcmFormatInt16,
-            sampleRate: Self.sampleRate,
-            channels: 1,
-            interleaved: false
-        ), let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
-            throw RealtimeAudioCaptureError.unsupportedFormat
-        }
-        let monitor = RealtimeSampleMonitor(startedAt: ProcessInfo.processInfo.systemUptime)
-        let delivery = RealtimeAudioDeliveryBuffer()
-
-        // The converter belongs to this tap. Replacing the engine never mutates a converter
-        // that an in-flight callback from the old engine might still be using.
-        inputNode.installTap(onBus: 0, bufferSize: 2_048, format: inputFormat) { [weak self] buffer, time in
-            let needsDelivery = delivery.enqueue {
-                guard let data = Self.convert(
-                    buffer, using: converter, outputFormat: outputFormat, monitor: monitor
-                ) else { return nil }
-                monitor.receivedSamples(
-                    frameCount: Int(buffer.frameLength),
-                    sampleTime: time.isSampleTimeValid ? time.sampleTime : nil,
-                    at: ProcessInfo.processInfo.systemUptime
-                )
-                return data
-            }
-            guard needsDelivery else { return }
-            Task { @MainActor [weak self] in
-                guard let self, self.deliveryBuffer === delivery else { return }
-                for data in delivery.drain() { self.onChunk?(data) }
-            }
-        }
+    func record() -> Bool {
         do {
-            engine.prepare()
-            try engine.start()
+            try input.start(
+                onBuffer: { [weak writer] buffer, time in writer?.append(buffer, sampleTime: time) },
+                onInterruption: { [weak writer] in writer?.monitor.conversionFailed() }
+            )
+            return true
         } catch {
-            inputNode.removeTap(onBus: 0)
-            engine.stop()
-            engine.reset()
-            throw error
+            writer.abortStreaming()
+            return false
         }
-        self.engine = engine
-        sampleMonitor = monitor
-        deliveryBuffer = delivery
-        configurationObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange,
-            object: engine,
-            queue: nil
-        ) { [weak self, weak engine] _ in
-            monitor.conversionFailed()
-            // Apple requires leaving the notification's internal queue before tearing down
-            // an engine; synchronous destruction in the observer can deadlock.
-            Task { @MainActor [weak self, weak engine] in
-                guard let self, let engine, self.engine === engine, self.onChunk != nil else { return }
-                self.rebuildCapturePath(message: "The microphone configuration changed. The saved recording will be used when you stop.")
+    }
+
+    func stop() {
+        if !input.isRunning { writer.monitor.conversionFailed() }
+        input.stop()
+        writer.finish()
+    }
+
+    func updateMeters() {}
+    func averagePower(forChannel channelNumber: Int) -> Float { writer.decibels }
+}
+
+/// The tap copies the borrowed buffer and returns. Only the serial queue touches the
+/// converters and AAC file. The lock protects admission, progress, and failure reporting.
+private final class CaptureWriter: @unchecked Sendable {
+    /// Only the serial writer can read this copy. The engine is free to reuse the original.
+    private struct InputBlock: @unchecked Sendable {
+        let samples: AVAudioPCMBuffer
+        init?(copying buffer: AVAudioPCMBuffer) {
+            guard let copy = buffer.copy() as? AVAudioPCMBuffer else { return nil }
+            samples = copy
+        }
+    }
+
+    let monitor = RealtimeSampleMonitor(startedAt: ProcessInfo.processInfo.systemUptime)
+    private let queue = DispatchQueue(label: "CopyPasta.audio-writer", qos: .userInitiated,
+                                      autoreleaseFrequency: .workItem)
+    private let lock = NSLock()
+    private let delivery = RealtimeAudioDeliveryBuffer()
+    private let onChunk: @MainActor (Data) -> Void
+    private let saved: AVAudioConverter
+    private let live: AVAudioConverter?
+    private let url: URL
+    private var file: AVAudioFile?
+    private var accepting = true
+    private var pending = 0
+    private var frames = 0
+    private var power: Float = -160
+    private var error: String?
+
+    var duration: TimeInterval { lock.withLock { Double(frames) / 16_000 } }
+    var decibels: Float { lock.withLock { power } }
+    var liveInterrupted: Bool { delivery.hasDroppedAudio }
+    var interruption: String? {
+        if let message = lock.withLock({ error }) { return message }
+        return monitor.hasDiscontinuity(at: ProcessInfo.processInfo.systemUptime)
+            ? "Microphone audio was interrupted. The recorded parts will be kept." : nil
+    }
+
+    init(url: URL, format: AVAudioFormat, sampleRate: Double,
+         onChunk: @escaping @MainActor (Data) -> Void) throws {
+        func converter(_ rate: Double) throws -> AVAudioConverter {
+            guard rate > 0, let output = AVAudioFormat(commonFormat: .pcmFormatInt16,
+                    sampleRate: rate, channels: 1, interleaved: false),
+                  let converter = AVAudioConverter(from: format, to: output) else {
+                throw AudioCaptureError.inputUnavailable
             }
+            converter.downmix = format.channelCount > 1
+            return converter
         }
+        saved = try converter(16_000)
+        // A 16 kHz provider gets exactly the PCM that goes into the AAC encoder.
+        live = sampleRate == 16_000 ? nil : try converter(sampleRate)
+        self.onChunk = onChunk
+        self.url = url
     }
 
-    private func rebuildCapturePath(message: String) {
-        hasDiscontinuity = true
-        onDiscontinuity?(message)
-        stopEngine()
-        do {
-            try startEngine()
-            retryAfter = 0
-        } catch {
-            retryAfter = ProcessInfo.processInfo.systemUptime + 2
-            onDiscontinuity?("Live microphone capture is unavailable. Recording locally while reconnecting: \(error.localizedDescription)")
-        }
-    }
-
-    private func stopEngine() {
-        let wasRunning = isRunning
-        let monitor = sampleMonitor
-        let finalChunks = deliveryBuffer?.drain(finishing: true) ?? []
-        if let configurationObserver {
-            NotificationCenter.default.removeObserver(configurationObserver)
-            self.configurationObserver = nil
-        }
-        if let engine {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-            engine.reset()
-        }
-        // Closing the delivery queue waits for the final conversion. Inspect its health
-        // afterward so a conversion failure racing with Stop cannot look complete.
-        if onChunk != nil, !wasRunning || monitor?.hasDiscontinuity(
-            at: ProcessInfo.processInfo.systemUptime
-        ) == true {
-            hasDiscontinuity = true
-        }
-        engine = nil
-        sampleMonitor = nil
-        deliveryBuffer = nil
-        for data in finalChunks { onChunk?(data) }
-    }
-
-    nonisolated private static func convert(
-        _ inputBuffer: AVAudioPCMBuffer,
-        using converter: AVAudioConverter,
-        outputFormat: AVAudioFormat,
-        monitor: RealtimeSampleMonitor
-    ) -> Data? {
-        guard inputBuffer.frameLength > 0, inputBuffer.format.sampleRate > 0 else { return nil }
-        let ratio = outputFormat.sampleRate / inputBuffer.format.sampleRate
-        let capacity = AVAudioFrameCount(ceil(Double(inputBuffer.frameLength) * ratio)) + 32
-        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
+    func append(_ buffer: AVAudioPCMBuffer, sampleTime: Int64?) {
+        guard buffer.frameLength > 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard accepting else { return }
+        // Limit retained buffers if the disk stalls. Any lost audio requires explicit recovery.
+        guard pending < 64, let copy = InputBlock(copying: buffer) else {
             monitor.conversionFailed()
-            return nil
+            return
         }
+        monitor.receivedSamples(frameCount: Int(buffer.frameLength), sampleTime: sampleTime,
+                                at: ProcessInfo.processInfo.systemUptime)
+        pending += 1
+        queue.async { [self] in
+            write(copy.samples)
+            lock.withLock { pending -= 1 }
+        }
+    }
 
-        var sourceBuffer: AVAudioPCMBuffer? = inputBuffer
+    func abortStreaming() {
+        _ = delivery.drain(finishing: true)
+    }
+
+    @MainActor func finish() {
+        lock.withLock { accepting = false }
+        // Await accepted blocks and flush the resamplers before closing the AAC container.
+        queue.sync {
+            write(nil)
+            file = nil
+        }
+        for chunk in delivery.drain(finishing: true) { onChunk(chunk) }
+    }
+
+    private func write(_ input: AVAudioPCMBuffer?) {
+        do {
+            let block = try saved.resample(input)
+            if let block {
+                // Open on the first samples so an unavailable tap leaves the destination
+                // available for the independent, local-only recorder.
+                if file == nil {
+                    file = try AVAudioFile(forWriting: url, settings: AudioCaptureService.aacSettings,
+                                           commonFormat: .pcmFormatInt16, interleaved: false)
+                }
+                try file?.write(from: block)
+                let count = Int(block.frameLength)
+                let samples = UnsafeBufferPointer(start: block.int16ChannelData![0], count: count)
+                let sum = samples.reduce(Float(0)) { $0 + Float($1) * Float($1) }
+                let average = sqrt(sum / Float(count)) / 32768
+                let db = average > 0 ? 20 * log10(average) : -160
+                lock.withLock {
+                    frames += count
+                    power = db
+                }
+            }
+
+            guard !delivery.hasDroppedAudio else { return }
+            let pcm: AVAudioPCMBuffer?
+            if let live {
+                do { pcm = try live.resample(input) }
+                catch {
+                    delivery.interrupt()
+                    return
+                }
+            } else {
+                pcm = block
+            }
+            guard let pcm else { return }
+            if delivery.enqueue({ Data(bytes: pcm.int16ChannelData![0], count: Int(pcm.frameLength) * 2) }) {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    for chunk in self.delivery.drain() { self.onChunk(chunk) }
+                }
+            }
+        } catch {
+            lock.withLock { self.error = "Microphone capture failed. \(error.localizedDescription)" }
+        }
+    }
+}
+
+private extension AVAudioConverter {
+    /// Supply each input block once. Only Stop signals end of stream to release trailing samples.
+    func resample(_ block: AVAudioPCMBuffer?) throws -> AVAudioPCMBuffer? {
+        let ratio = outputFormat.sampleRate / inputFormat.sampleRate
+        let capacity = AVAudioFrameCount(ceil(Double(block?.frameLength ?? 0) * ratio)) + 256
+        guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
+            throw AudioCaptureError.inputUnavailable
+        }
+        var input = block
         var conversionError: NSError?
-        let status = converter.convert(to: outputBuffer, error: &conversionError) { _, inputStatus in
-            if let buffer = sourceBuffer {
-                sourceBuffer = nil
-                inputStatus.pointee = .haveData
+        let status = convert(to: output, error: &conversionError) { _, flag in
+            if let buffer = input {
+                input = nil
+                flag.pointee = .haveData
                 return buffer
             }
-            inputStatus.pointee = .noDataNow
+            flag.pointee = block == nil ? .endOfStream : .noDataNow
             return nil
         }
-        guard status != .error, conversionError == nil else {
-            monitor.conversionFailed()
-            return nil
-        }
-        guard outputBuffer.frameLength > 0, let samples = outputBuffer.int16ChannelData?[0] else { return nil }
-        return Data(bytes: samples, count: Int(outputBuffer.frameLength) * MemoryLayout<Int16>.size)
+        if let conversionError { throw conversionError }
+        guard status != .error else { throw AudioCaptureError.inputUnavailable }
+        return output.frameLength > 0 ? output : nil
     }
 }

@@ -10,30 +10,23 @@ private struct DeliveryOptions {
     var inPanel = false
 }
 
-/// Dictation (SuperSamuel's engine): its shortcut (⌥⇧⌘Space by default, registered by
-/// AppDelegate) calls `toggleRecording()` to start and stop a recording, which is
-/// transcribed (OpenAI Realtime live, or OpenRouter from the saved audio), optionally cleaned
-/// up, and pasted into the app you were in. AppDelegate calls `start()` / `shutdown()` and
-/// puts `menuItems` in CopyPasta's menu bar menu.
+/// Owns the shortcut, one capture, and delivery. A live session can finish or leave
+/// a recoverable recording. Only explicit Send/Retry or file mode can upload a file.
 @MainActor
 final class DictationController {
     private let appState = AppState()
     private let settings: SettingsStore
     private let permissions = PermissionsService()
     private let audioCapture: AudioCaptureService
-    private let realtimeAudioCapture = RealtimeAudioCaptureService()
-    private let clipboard = ClipboardService()
-    private let openRouterService = OpenRouterService()
+    typealias LiveFactory = @MainActor (DictationProvider, @escaping (String) -> Void) -> any LiveTranscriptionSession
+    private let makeLiveSession: LiveFactory
+    private let makeFileService: (DictationProvider) -> any RecordingTranscriptionService
+    private let clipboard: ClipboardService
     private let screenshotCapture = ScreenshotCaptureService()
     private let recordingStore: RecordingStore
     private let microphonePermission: (() async throws -> Void)?
     private let historyStore: TranscriptHistoryStore
     private lazy var textInsertion = TextInsertionService(clipboard: clipboard)
-    private lazy var recordingProcessor = RecordingProcessor(
-        recordingStore: recordingStore,
-        historyStore: historyStore,
-        openRouterService: openRouterService
-    )
 
     private var overlayController: OverlayWindowController?
     private var menuBarController: MenuBarController?
@@ -58,23 +51,14 @@ final class DictationController {
     private var targetApplication: NSRunningApplication?
     private var activeRecordingID: UUID?
     private var activeInputDevice: AudioInputDeviceInfo?
-    private var realtimeSession: RealtimeTranscriptionService?
+    private var realtimeSession: (any LiveTranscriptionSession)?
     private var realtimeStartTask: Task<Void, Never>?
-    private var liveContextAttachmentID: UUID?
     private var recordingConfiguration: RecordingConfiguration?
     private var liveCaptureContinuous = true
     private var savedCaptureContinuous = true
-    private var liveAudioDuration: TimeInterval = 0
+    private var liveFailure: String?
     private var nextMicrophoneRecoveryAt = Date.distantPast
     private var persistentMenuRefreshTask: Task<Void, Never>?
-
-    private struct RecordingConfiguration {
-        let model: String
-        let context: String
-        let vocabulary: [String]
-        let delay: TranscriptionDelay
-        let cleanup: TranscriptCleanupConfiguration?
-    }
 
     private var processingTask: Task<Void, Never>?
     private var processingSessionID: UUID?
@@ -87,13 +71,19 @@ final class DictationController {
         recordingStore: RecordingStore? = nil,
         historyStore: TranscriptHistoryStore? = nil,
         audioCapture: AudioCaptureService? = nil,
-        microphonePermission: (() async throws -> Void)? = nil
+        microphonePermission: (() async throws -> Void)? = nil,
+        clipboard: ClipboardService? = nil,
+        makeLiveSession: @escaping LiveFactory = { $0.makeLiveSession(onSnapshot: $1) },
+        makeFileService: @escaping (DictationProvider) -> any RecordingTranscriptionService = { $0.makeFileService() }
     ) {
         self.settings = settings ?? SettingsStore.shared
         self.recordingStore = recordingStore ?? RecordingStore()
         self.historyStore = historyStore ?? TranscriptHistoryStore()
         self.audioCapture = audioCapture ?? AudioCaptureService()
         self.microphonePermission = microphonePermission
+        self.clipboard = clipboard ?? ClipboardService()
+        self.makeLiveSession = makeLiveSession
+        self.makeFileService = makeFileService
     }
 
     func start() {
@@ -108,19 +98,23 @@ final class DictationController {
 
     func shutdown() {
         errorResetTask?.cancel()
+        activeOperationID = nil
         processingTask?.cancel()
-        cancelActiveRealtimeTranscription()
+        processingTask = nil
 
         if let processingSessionID {
+            savePreview(processingSessionID)
             try? recordingStore.markReady(
                 processingSessionID,
                 message: "Processing stopped because CopyPasta quit."
             )
+            self.processingSessionID = nil
         }
 
         preserveActiveRecording(
             message: "Recording saved because CopyPasta quit."
         )
+        cancelActiveRealtimeTranscription()
         clearAttachedScreenshot()
     }
 
@@ -171,11 +165,13 @@ final class DictationController {
         toggleRecording()
     }
 
-    /// The Island's red button: stops everything, nothing transcribed or pasted. The audio
-    /// stays in Recordings, to send later. (The shortcut finishes and pastes.)
+    /// The red button keeps audio and any live preview without finishing or pasting.
     func stopWithoutSending() {
         guard activeRecordingID != nil else { return }
-        preserveActiveRecording(message: "Stopped without sending. Send it, or trash it.", failed: false)
+        let message = recordingConfiguration?.live == true
+            ? "Audio kept on this Mac. Send the recording for a new transcript when ready."
+            : "Stopped without sending. Send it, or trash it."
+        preserveActiveRecording(message: message, failed: false)
         resetToIdle()
     }
 
@@ -262,10 +258,6 @@ final class DictationController {
         defer { isStartingRecording = false }
 
         do {
-            guard settings.hasOpenRouterAPIKey else {
-                throw OpenRouterServiceError.missingAPIKey
-            }
-
             targetApplication = NSWorkspace.shared.frontmostApplication
             if let microphonePermission {
                 try await microphonePermission()
@@ -276,31 +268,40 @@ final class DictationController {
 
             clearAttachedScreenshot()
 
-            let configuration = RecordingConfiguration(
-                model: settings.transcriptionModel,
-                context: "",
-                vocabulary: settings.personalDictionary,
-                delay: settings.transcriptionDelay,
-                cleanup: settings.cleanupConfiguration
-            )
+            let configuration = RecordingConfiguration(settings: settings)
             recordingConfiguration = configuration
             liveCaptureContinuous = true
             savedCaptureContinuous = true
-            liveAudioDuration = 0
+            liveFailure = nil
             let session = try recordingStore.createSession(
                 transcriptionModel: configuration.model,
-                transcriptionContext: configuration.context,
                 vocabulary: configuration.vocabulary,
-                liveTranscriptionModel: settings.canUseRealtimeGPTTranscribe
-                    ? RealtimeTranscriptionService.transcriptionModel : nil,
-                liveTranscriptionDelay: settings.canUseRealtimeGPTTranscribe
-                    ? configuration.delay.rawValue : nil,
+                liveTranscriptionModel: configuration.live ? configuration.provider.liveModel : nil,
+                liveTranscriptionDelay: configuration.liveDelay,
                 cleanup: configuration.cleanup
             )
             let chunkURL = try recordingStore.beginChunk(in: session.id)
+            let liveKey = configuration.live ? configuration.provider.liveKey(in: settings) : ""
+            if !liveKey.isEmpty {
+                realtimeSession = makeLiveSession(configuration.provider) { [weak self] transcript in
+                    guard let self, self.realtimeSession != nil,
+                          self.activeRecordingID == session.id || self.processingSessionID == session.id
+                    else { return }
+                    self.appState.setTranscriptPreview(fullText: transcript)
+                }
+            }
 
             do {
-                let inputDevice = try audioCapture.start(at: chunkURL)
+                let inputDevice: AudioInputDeviceInfo
+                if let realtimeSession {
+                    inputDevice = try audioCapture.start(
+                        at: chunkURL, liveSampleRate: configuration.provider.sampleRate
+                    ) { [weak realtimeSession] data in
+                        realtimeSession?.appendAudio(data)
+                    }
+                } else {
+                    inputDevice = try audioCapture.start(at: chunkURL)
+                }
                 try recordingStore.setInputDevice(
                     inputDevice,
                     for: session.id
@@ -308,6 +309,7 @@ final class DictationController {
                 activeInputDevice = inputDevice
             } catch {
                 _ = audioCapture.stopIfNeeded()
+                cancelActiveRealtimeTranscription()
                 try? recordingStore.finishCurrentChunk(in: session.id, duration: audioCapture.recordedDuration)
                 try? recordingStore.markFailed(session.id, message: error.localizedDescription)
                 refreshPersistentMenus()
@@ -326,45 +328,37 @@ final class DictationController {
                 deviceName: activeInputDevice?.name ??
                     "System Default Microphone"
             )
+            appState.supportsScreenContext = configuration.provider.supportsScreenContext
             overlayController?.show()
             menuBarController?.updateStatusTitle(for: .recording)
-            startRealtimeTranscriptionIfAvailable(sessionID: session.id)
+            if configuration.live {
+                startLiveSession(configuration, apiKey: liveKey)
+            }
         } catch {
             showError(error.localizedDescription)
         }
     }
 
     func stopAndProcessRecording() {
-        guard let sessionID = activeRecordingID else {
-            return
-        }
+        guard let sessionID = activeRecordingID, let configuration = recordingConfiguration else { return }
 
         if case .interrupted(let message) = audioCapture.checkHealth() {
             savedCaptureContinuous = false
             appState.captureStatusMessage = message
         }
-        if let attachment = appState.attachedScreenshot,
-           liveContextAttachmentID != attachment.id {
-            liveCaptureContinuous = false
-        }
-        let realtimeSession = detachActiveRealtimeSession()
-        // Saved now, so the card shows it while the final transcript is on its way.
-        if let realtimeSession {
-            try? recordingStore.saveLivePartialTranscript(realtimeSession.currentTranscript, sessionID: sessionID)
-        }
+        savePreview(sessionID)
         let pasteTarget = currentPasteTarget()
         do {
             try finishCurrentChunk(sessionID: sessionID)
             try recordingStore.prepareForProcessing(
                 sessionID: sessionID,
-                transcriptionModel: recordingConfiguration?.model ?? settings.transcriptionModel,
-                transcriptionContext: recordingConfiguration?.context ?? "",
-                vocabulary: recordingConfiguration?.vocabulary ?? settings.personalDictionary,
-                cleanup: recordingConfiguration == nil ? settings.cleanupConfiguration : recordingConfiguration?.cleanup,
+                transcriptionModel: configuration.model,
+                vocabulary: configuration.vocabulary,
+                cleanup: configuration.cleanup,
                 screenshotSourceURL: appState.attachedScreenshot?.fileURL
             )
         } catch {
-            realtimeSession?.cancel()
+            cancelActiveRealtimeTranscription()
             if case AudioCaptureError.emptyRecording = error,
                savedCaptureContinuous,
                let startedAt, Date().timeIntervalSince(startedAt) < 0.15 {
@@ -395,9 +389,9 @@ final class DictationController {
         clearAttachedScreenshot()
         refreshPersistentMenus()
 
-        processSavedRecording(
+        processRecording(
             sessionID,
-            realtimeSession: realtimeSession,
+            configuration: configuration,
             delivery: DeliveryOptions(
                 targetApplication: pasteTarget,
                 autoPaste: settings.autoPaste,
@@ -415,13 +409,8 @@ final class DictationController {
                 duration: audioCapture.recordedDuration
             )
         }
-        // Allow AAC priming and one capture buffer of scheduling skew. Larger gaps
-        // include a slow sidecar startup or missed PCM, even if the engine recovered.
-        if audioCapture.recordedDuration - liveAudioDuration > 0.15 {
-            if liveCaptureContinuous {
-                plog(String(format: "dictation: live audio %.2fs short of the saved %.2fs; final comes from the saved audio",
-                            audioCapture.recordedDuration - liveAudioDuration, audioCapture.recordedDuration))
-            }
+        // Stop drains the last microphone samples into both destinations before finish().
+        if recordingConfiguration?.live == true && audioCapture.liveCaptureInterrupted {
             liveCaptureContinuous = false
         }
         try recordingStore.setCaptureContinuity(
@@ -432,107 +421,46 @@ final class DictationController {
         if let stopError { throw stopError }
     }
 
-    private func startRealtimeTranscriptionIfAvailable(sessionID: UUID) {
-        switch settings.realtimeTranscriptionAvailability {
-        case .available:
-            break
-        case .missingOpenAIAPIKey:
-            appState.setProgressMessage(
-                "Live transcription needs a separate OpenAI API key in Settings. Recording locally..."
-            )
-            return
-        case .disabled:
+    private func startLiveSession(_ configuration: RecordingConfiguration, apiKey: String) {
+        guard let service = realtimeSession else {
+            liveInterrupted("Add your \(configuration.provider.title) API key in Settings.")
             return
         }
-
-        let service = RealtimeTranscriptionService { [weak self] transcript in
-            guard let self else {
-                return
-            }
-            guard self.activeRecordingID == sessionID ||
-                    self.processingSessionID == sessionID
-            else {
-                return
-            }
-            self.appState.setTranscriptPreview(fullText: transcript)
-        }
-        realtimeSession = service
-        appState.setProgressMessage("Listening for live transcription...")
-
-        realtimeAudioCapture.onDiscontinuity = { [weak self] message in
-            Task { @MainActor [weak self] in
-                guard let self, self.activeRecordingID == sessionID else { return }
-                self.liveCaptureContinuous = false
-                self.appState.captureStatusMessage = "Live audio interrupted. The saved recording will be transcribed. \(message)"
-            }
-        }
-        do {
-            try realtimeAudioCapture.start { [weak self] data in
-                guard let self, self.activeRecordingID == sessionID else { return }
-                self.liveAudioDuration += Double(data.count) / (24_000 * 2)
-                self.realtimeSession?.appendAudio(data)
-            }
-        } catch {
-            realtimeSession = nil
-            liveCaptureContinuous = false
-            service.cancel()
-            appState.captureStatusMessage = "Live audio unavailable. The saved recording will be used. \(error.localizedDescription)"
-            appState.setProgressMessage("Recording locally...")
-            plog(
-                "Realtime audio sidecar unavailable; recording locally: " +
-                    error.localizedDescription
-            )
+        guard !audioCapture.liveCaptureInterrupted else {
+            liveInterrupted("Live audio unavailable.")
             return
         }
-
-        let apiKey = settings.openAIAPIKey
-        let context = recordingConfiguration?.context ?? ""
-        let delay = recordingConfiguration?.delay ?? settings.transcriptionDelay
-        let keywords = recordingConfiguration?.vocabulary ?? settings.personalDictionary
-        appState.liveInstructionsShortened = !RealtimeTranscriptionService.contextIsValid(context)
+        appState.setProgressMessage("Listening…")
         realtimeStartTask = Task { @MainActor [weak self, weak service] in
-            guard let service else {
-                return
-            }
+            guard let service, !Task.isCancelled else { return }
             do {
                 try await service.start(
-                    apiKey: apiKey,
-                    transcriptionContext: context,
-                    delay: delay,
-                    keywords: keywords
+                    apiKey: apiKey, transcriptionContext: "",
+                    delay: configuration.delay, keywords: configuration.vocabulary
                 )
             } catch {
-                service.cancel()
-                guard let self, self.realtimeSession === service else {
-                    return
-                }
-                self.realtimeAudioCapture.stop()
-                self.realtimeSession = nil
-                self.realtimeStartTask = nil
-                if self.activeRecordingID == sessionID {
-                    self.liveCaptureContinuous = false
-                    self.appState.captureStatusMessage = "Live transcription unavailable. The saved recording will be used. \(error.localizedDescription)"
-                    self.appState.setProgressMessage("Recording locally...")
-                }
-                plog(
-                    "Realtime connection unavailable; recording locally: " +
-                        error.localizedDescription
-                )
+                guard let self, self.realtimeSession === service, !Task.isCancelled else { return }
+                self.liveInterrupted(error.localizedDescription)
             }
         }
     }
 
-    private func detachActiveRealtimeSession() -> RealtimeTranscriptionService? {
-        realtimeAudioCapture.stop()
-        liveCaptureContinuous = liveCaptureContinuous && !realtimeAudioCapture.hasDiscontinuity
-        let service = realtimeSession
-        realtimeSession = nil
-        realtimeStartTask = nil
-        return service
+    private func savePreview(_ id: UUID) {
+        if let realtimeSession {
+            try? recordingStore.saveLivePartialTranscript(realtimeSession.currentTranscript, sessionID: id)
+        }
+    }
+
+    private func liveInterrupted(_ reason: String) {
+        guard liveFailure == nil else { return }
+        liveCaptureContinuous = false
+        liveFailure = reason
+        if let activeRecordingID { savePreview(activeRecordingID) }
+        cancelActiveRealtimeTranscription()
+        appState.captureStatusMessage = "Live unavailable. Recording on this Mac for Retry."
     }
 
     private func cancelActiveRealtimeTranscription() {
-        realtimeAudioCapture.stop()
         realtimeStartTask?.cancel()
         realtimeStartTask = nil
         realtimeSession?.cancel()
@@ -547,9 +475,8 @@ final class DictationController {
             return
         }
 
-        if let realtimeSession {
-            try? recordingStore.saveLivePartialTranscript(realtimeSession.currentTranscript, sessionID: sessionID)
-        }
+        let configuration = recordingConfiguration ?? RecordingConfiguration(settings: settings)
+        savePreview(sessionID)
         cancelActiveRealtimeTranscription()
 
         if audioCapture.hasActiveRecording {
@@ -563,10 +490,9 @@ final class DictationController {
         do {
             try recordingStore.prepareForProcessing(
                 sessionID: sessionID,
-                transcriptionModel: recordingConfiguration?.model ?? settings.transcriptionModel,
-                transcriptionContext: recordingConfiguration?.context ?? "",
-                vocabulary: recordingConfiguration?.vocabulary ?? settings.personalDictionary,
-                cleanup: recordingConfiguration == nil ? settings.cleanupConfiguration : recordingConfiguration?.cleanup,
+                transcriptionModel: configuration.model,
+                vocabulary: configuration.vocabulary,
+                cleanup: configuration.cleanup,
                 screenshotSourceURL: appState.attachedScreenshot?.fileURL
             )
             try failed ? recordingStore.markFailed(sessionID, message: message)
@@ -580,27 +506,25 @@ final class DictationController {
         refreshPersistentMenus()
     }
 
-    private func processSavedRecording(
-        _ sessionID: UUID,
-        realtimeSession: RealtimeTranscriptionService? = nil,
-        delivery: DeliveryOptions
-    ) {
-        guard processingTask == nil, activeRecordingID == nil else {
-            return
+    private func validateFileKeys(_ configuration: RecordingConfiguration) throws {
+        if configuration.provider.fileKey(in: settings).isEmpty {
+            throw configuration.provider.missingFileKeyError
         }
+        if configuration.cleanup != nil && !settings.hasOpenRouterAPIKey {
+            throw OpenRouterServiceError.missingAPIKey
+        }
+    }
 
+    private func processRecording(
+        _ sessionID: UUID, configuration: RecordingConfiguration, delivery: DeliveryOptions
+    ) {
+        guard processingTask == nil, activeRecordingID == nil else { return }
         do {
-            guard settings.hasOpenRouterAPIKey else {
-                throw OpenRouterServiceError.missingAPIKey
-            }
+            if !configuration.live { try validateFileKeys(configuration) }
             try recordingStore.markProcessing(sessionID)
         } catch {
-            try? recordingStore.markFailed(
-                sessionID,
-                message: error.localizedDescription
-            )
-            refreshPersistentMenus()
-            if delivery.inPanel { resetToIdle() } else { showError(error.localizedDescription) }
+            cancelActiveRealtimeTranscription()
+            processingFailed(sessionID, message: error.localizedDescription, inPanel: delivery.inPanel)
             return
         }
 
@@ -608,68 +532,57 @@ final class DictationController {
         activeOperationID = operationID
         processingSessionID = sessionID
         appState.setPhase(.transcribing)
-        appState.setProgressMessage("Preparing saved recording...")
+        if configuration.live {
+            appState.processingStatusMessage = "Finishing live transcript…"
+        } else {
+            appState.setProgressMessage("Preparing saved recording…")
+        }
         if !delivery.inPanel { overlayController?.show() }
         menuBarController?.updateStatusTitle(for: .transcribing)
         refreshPersistentMenus()
 
         processingTask = Task { [weak self] in
             await self?.process(
-                sessionID: sessionID,
-                realtimeSession: realtimeSession,
-                delivery: delivery,
-                operationID: operationID
+                sessionID: sessionID, configuration: configuration,
+                delivery: delivery, operationID: operationID
             )
         }
     }
 
-    private func process(
-        sessionID: UUID,
-        realtimeSession: RealtimeTranscriptionService?,
-        delivery: DeliveryOptions,
-        operationID: UUID
-    ) async {
-        do {
-            var realtimeTranscript: String?
-            let savedSession = try recordingStore.load(sessionID)
-            if let realtimeSession,
-               !savedSession.canUseLiveTranscript || savedSession.savedCaptureContinuous == false {
-                try? recordingStore.saveLivePartialTranscript(realtimeSession.currentTranscript, sessionID: sessionID)
-                realtimeSession.cancel()
-                appState.setProgressMessage(savedSession.livePreviewRequiresFinalization == true
-                    ? "Applying your full instructions to the saved recording..."
-                    : "Transcribing the saved recording...")
-            } else if let realtimeSession {
-                appState.setProgressMessage("Finishing live transcript...")
-                do {
-                    let finishedTranscript = try await realtimeSession.finish()
-                    try? recordingStore.saveLivePartialTranscript(finishedTranscript, sessionID: sessionID)
-                    let session = try recordingStore.load(sessionID)
-                    if session.canUseLiveTranscript {
-                        realtimeTranscript = finishedTranscript
-                    }
-                } catch is CancellationError {
-                    realtimeSession.cancel()
-                    throw CancellationError()
-                } catch {
-                    try? recordingStore.saveLivePartialTranscript(realtimeSession.currentTranscript, sessionID: sessionID)
-                    realtimeSession.cancel()
-                    plog(
-                        "Realtime transcription unavailable; using saved recording: " +
-                            error.localizedDescription
-                    )
-                    appState.setProgressMessage(
-                        "Realtime unavailable. Transcribing saved recording..."
-                    )
-                }
-            }
+    private func finishLive(_ sessionID: UUID) async throws -> ProcessedRecording {
+        guard liveCaptureContinuous, savedCaptureContinuous, let service = realtimeSession else {
+            throw RecordingProcessingError.incompleteLiveCapture
+        }
+        // A short dictation can end before the connection has opened.
+        await realtimeStartTask?.value
+        try Task.checkCancellation()
+        guard realtimeSession === service, service.failureMessage == nil else {
+            throw RecordingProcessingError.incompleteLiveCapture
+        }
+        let text = try await service.finish()
+        try Task.checkCancellation()
+        appState.setTranscriptPreview(fullText: text)
+        let processor = RecordingProcessor(recordingStore: recordingStore, historyStore: historyStore)
+        return try await processor.finishLive(sessionID: sessionID, transcript: text)
+    }
 
-            let preferredTranscript = realtimeTranscript
-            let result = try await withLiveFallbackDeadline(sessionID: sessionID) { [self] in
-                try await recordingProcessor.process(
-                    sessionID: sessionID,
-                    apiKey: settings.openRouterAPIKey,
-                    preferredTranscript: preferredTranscript
+    private func process(
+        sessionID: UUID, configuration: RecordingConfiguration,
+        delivery: DeliveryOptions, operationID: UUID
+    ) async {
+        guard isCurrentOperation(operationID) else { return }
+        do {
+            let result: ProcessedRecording
+            if configuration.live {
+                result = try await finishLive(sessionID)
+            } else {
+                let processor = RecordingProcessor(
+                    recordingStore: recordingStore, historyStore: historyStore,
+                    transcriptionService: makeFileService(configuration.provider)
+                )
+                result = try await processor.process(
+                    sessionID: sessionID, apiKey: configuration.provider.fileKey(in: settings),
+                    cleanupAPIKey: configuration.cleanup == nil ? "" : settings.openRouterAPIKey
                 ) { [weak self] progress in
                     guard self?.isCurrentOperation(operationID) == true else { return }
                     self?.showProcessingProgress(progress)
@@ -677,80 +590,46 @@ final class DictationController {
             }
 
             try Task.checkCancellation()
-            guard isCurrentOperation(operationID) else {
-                return
-            }
-
+            guard isCurrentOperation(operationID) else { return }
+            cancelActiveRealtimeTranscription()
             completeOperation(
                 transcript: result.transcript,
                 captureWarning: result.captureWarning,
                 delivery: delivery
             )
         } catch {
-            guard isCurrentOperation(operationID) else {
-                return
-            }
-
-            let message: String
-            if case OpenRouterServiceError.noSpeechDetected = error {
-                try? recordingStore.markReady(
-                    sessionID,
-                    message: "No speech detected. The saved audio remains available."
-                )
+            guard isCurrentOperation(operationID) else { return }
+            var message = error.localizedDescription
+            if configuration.live {
+                savePreview(sessionID)
+                let reason = liveFailure ?? realtimeSession?.failureMessage ?? message
+                message = "\(reason) Recording saved. Retry sends the audio for transcription."
+                cancelActiveRealtimeTranscription()
+            } else if case RecordingProcessingError.noSpeechDetected = error {
+                try? recordingStore.markReady(sessionID, message: "No speech detected. The saved audio remains available.")
                 resetToIdle()
-                appState.setProgressMessage("No speech detected. Ready to record.")
+                refreshPersistentMenus()
+                return
             } else if isCancellation(error) {
-                message = "Processing cancelled. The recording was kept."
-                try? recordingStore.markReady(sessionID, message: message)
-                resetToIdle()
-            } else if let live = recordingStore.livePartialTranscript(sessionID: sessionID) {
-                // Final transcript failed: the live one stands in. The recording stays in
-                // Recordings, showing the live text, with Retry for the final.
-                try? recordingStore.markFailed(sessionID, message: error.localizedDescription)
-                completeOperation(
-                    transcript: live,
-                    captureWarning: "Used the live transcript. The final one failed: \(error.localizedDescription)",
-                    delivery: delivery
-                )
+                cancelProcessing()
                 return
-            } else {
-                message = error.localizedDescription
-                try? recordingStore.markFailed(sessionID, message: message)
-                if delivery.inPanel {
-                    resetToIdle() // the card says what went wrong
-                } else {
-                    recoverySessionID = sessionID
-                    showError(message, recoverable: true)
-                }
             }
-
-            activeOperationID = nil
-            processingTask = nil
-            processingSessionID = nil
-            refreshPersistentMenus()
+            processingFailed(sessionID, message: message, inPanel: delivery.inPanel)
         }
     }
 
-    /// The final transcript normally lands 1–4 s after Stop (174 recordings, Nov 2026); one
-    /// hung for minutes. With a live transcript to fall back on, stop waiting well before then.
-    /// ponytail: 20 s plus a tenth of the length; tune if long recordings fall back too often.
-    private func withLiveFallbackDeadline(
-        sessionID: UUID,
-        _ final: @escaping @MainActor () async throws -> ProcessedRecording
-    ) async throws -> ProcessedRecording {
-        guard recordingStore.livePartialTranscript(sessionID: sessionID) != nil,
-              let session = try? recordingStore.load(sessionID) else { return try await final() }
-        let limit = 20 + recordingStore.summary(for: session).estimatedDuration / 10
-        return try await withThrowingTaskGroup(of: ProcessedRecording.self) { group in
-            group.addTask { try await final() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))
-                throw FinalTranscriptTimeout()
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else { throw CancellationError() }
-            return first
+    private func processingFailed(_ sessionID: UUID, message: String, inPanel: Bool) {
+        activeOperationID = nil
+        processingTask = nil
+        processingSessionID = nil
+        try? recordingStore.markFailed(sessionID, message: message)
+        if inPanel {
+            resetToIdle()
+        } else {
+            recoverySessionID = sessionID
+            showError(message, recoverable: true)
         }
+        refreshPersistentMenus()
     }
 
     private func showProcessingProgress(
@@ -808,6 +687,8 @@ final class DictationController {
         let sessionID = processingSessionID
         activeOperationID = nil
         processingTask?.cancel()
+        if let sessionID { savePreview(sessionID) }
+        cancelActiveRealtimeTranscription()
         processingTask = nil
         processingSessionID = nil
 
@@ -853,28 +734,28 @@ final class DictationController {
 
         errorResetTask?.cancel()
         resetToIdle()
+        let configuration = RecordingConfiguration(settings: settings, retry: true)
         do {
+            try validateFileKeys(configuration)
             let saved = try recordingStore.load(sessionID)
-            let resumesCleanup = saved.cleanup != nil && recordingStore.draftTranscript(sessionID: sessionID) != nil
+            let resumesCleanup = configuration.cleanup != nil && saved.cleanup != nil
+                && saved.resolvedTranscriptionModel == configuration.model && saved.transcriptSource != "live"
+                && recordingStore.draftTranscript(sessionID: sessionID) != nil
             try recordingStore.prepareForProcessing(
                 sessionID: sessionID,
-                transcriptionModel: resumesCleanup ? saved.resolvedTranscriptionModel : settings.transcriptionModel,
+                transcriptionModel: configuration.model,
                 transcriptionContext: resumesCleanup ? (saved.resolvedTranscriptionContext ?? "") : "",
-                vocabulary: resumesCleanup ? (saved.vocabulary ?? []) : settings.personalDictionary,
+                vocabulary: resumesCleanup ? (saved.vocabulary ?? []) : configuration.vocabulary,
                 forceRetranscription: !resumesCleanup,
-                cleanup: settings.cleanupConfiguration,
+                cleanup: configuration.cleanup,
                 screenshotSourceURL: nil
             )
         } catch {
-            if inPanel {
-                try? recordingStore.markFailed(sessionID, message: error.localizedDescription)
-            } else {
-                showError(error.localizedDescription)
-            }
+            processingFailed(sessionID, message: error.localizedDescription, inPanel: inPanel)
             return true
         }
-        processSavedRecording(
-            sessionID,
+        processRecording(
+            sessionID, configuration: configuration,
             delivery: DeliveryOptions(
                 targetApplication: targetApplication ?? currentPasteTarget(),
                 autoPaste: settings.autoPaste,
@@ -1005,6 +886,7 @@ final class DictationController {
         recordingConfiguration = nil
         clearAttachedScreenshot()
         overlayController?.hide()
+        appState.setProgressMessage("")
         appState.setPhase(.idle)
         appState.showsRecoveryActions = false
         recoverySessionID = nil
@@ -1056,10 +938,10 @@ final class DictationController {
 
     private func monitorCaptureHealth() {
         guard let sessionID = activeRecordingID else { return }
-        realtimeAudioCapture.checkHealth()
         if let message = realtimeSession?.failureMessage {
-            liveCaptureContinuous = false
-            appState.captureStatusMessage = "Live transcription stopped. The saved recording will be used. \(message)"
+            liveInterrupted(message)
+        } else if realtimeSession != nil && audioCapture.liveCaptureInterrupted {
+            liveInterrupted("Live audio was interrupted.")
         }
 
         guard Date() >= nextMicrophoneRecoveryAt else { return }
@@ -1073,8 +955,9 @@ final class DictationController {
         }
 
         savedCaptureContinuous = false
+        if realtimeSession != nil { liveInterrupted(interruption) }
         liveCaptureContinuous = false
-        appState.captureStatusMessage = "\(interruption) Some audio may be missing; recorded parts will be kept."
+        appState.captureStatusMessage = "\(interruption) The recorded parts will be kept."
         try? recordingStore.setCaptureContinuity(live: false, saved: false, for: sessionID)
         nextMicrophoneRecoveryAt = Date().addingTimeInterval(2)
         if audioCapture.hasActiveRecording {
@@ -1124,7 +1007,7 @@ final class DictationController {
     // A recording nobody stopped kept the microphone on for 9.5 hours (Nov 2026: the
     // overlay was hidden behind the notch, and SuperSamuel had taken ⌥Space). Failsafe:
     // after 2 minutes without speech, or 30 minutes in all, stop and keep the audio
-    // without sending it anywhere; the Island offers Send (Retry) or Trash.
+    // without uploading a file. The Island offers Retry or Trash.
     static let silenceLimit: TimeInterval = 120
     static let lengthLimit: TimeInterval = 30 * 60
     /// About -32 dB average: speech near the Mac's microphone is well above it, a quiet room below.
@@ -1197,7 +1080,7 @@ final class DictationController {
     }
 
     private func captureScreenshot() {
-        guard appState.phase == .recording, !appState.isCapturingScreenshot else {
+        guard appState.phase == .recording, appState.supportsScreenContext, !appState.isCapturingScreenshot else {
             return
         }
 
@@ -1259,30 +1142,18 @@ final class DictationController {
                 return
             }
 
-            var contextParts = [self.recordingConfiguration?.context ?? ""]
-            if let visibleText {
-                contextParts.append(
-                    "Screenshot text:\n\(visibleText)"
-                )
-            }
-            self.realtimeSession?.updateTranscriptionContext(
-                contextParts.joined(separator: "\n\n")
-            )
+            self.realtimeSession?.updateTranscriptionContext(visibleText.map { "Screenshot text:\n\($0)" } ?? "")
             self.appState.liveInstructionsShortened = self.realtimeSession?.usesShortenedInstructions ?? false
-            self.liveContextAttachmentID = attachmentID
         }
     }
 
     private func clearAttachedScreenshot() {
-        liveContextAttachmentID = nil
         screenshotCapture.remove(appState.attachedScreenshot)
         appState.attachedScreenshot = nil
         appState.screenshotStatusMessage = nil
         appState.isCapturingScreenshot = false
         if activeRecordingID != nil {
-            realtimeSession?.updateTranscriptionContext(
-                recordingConfiguration?.context ?? ""
-            )
+            realtimeSession?.updateTranscriptionContext("")
         }
     }
 
@@ -1343,6 +1214,8 @@ extension DictationController {
     /// small files, so quick: the panel shows these at once, before the history.
     func pendingRecordingCards() -> [RecordingCard] {
         let sessions = (try? recordingStore.pendingSessions()) ?? []
+        let configuration = RecordingConfiguration(settings: settings, retry: true)
+        let keyMissing = (try? validateFileKeys(configuration)) == nil
         return sessions.map { session -> RecordingCard in
             let summary = recordingStore.summary(for: session)
             let status: RecordingCard.Status
@@ -1366,7 +1239,7 @@ extension DictationController {
                 audioBytes: summary.sizeBytes,
                 screenSource: session.screenshotFilename == nil ? nil : "Screen",
                 inputDevice: session.inputDevice?.name,
-                keyMissing: status == .failed && !settings.hasOpenRouterAPIKey,
+                keyMissing: (status == .failed || status == .notSent) && keyMissing,
                 levels: status == .recording ? Array(appState.waveformSamples.suffix(34)) : []
             )
         }
@@ -1390,9 +1263,31 @@ extension DictationController {
     /// What the Island shows, for the Recordings tab's live card.
     var liveState: AppState { appState }
 
-    /// A card's Retry / Send Anyway: transcribes it again right in the card, panel open.
+    /// A card's Retry / Send Audio: transcribes it again right in the card, panel open.
     /// False when it can't start now (dictating or transcribing something else).
     func retryInPanel(_ id: UUID) -> Bool { sendPendingRecording(id, inPanel: true) }
+
+    /// A recognition mistake can be worth retrying even if the stream finished.
+    /// Keep the original and let the user compare the two cards before pasting.
+    func transcribeAgainInPanel(_ id: UUID) -> Bool {
+        guard !isStartingRecording, appState.phase == .idle || isErrorPhase else { return false }
+        let configuration = RecordingConfiguration(settings: settings, retry: true)
+        do {
+            try validateFileKeys(configuration)
+            guard let metadata = try historyStore.metadata(id: id),
+                  let folder = historyStore.artifactURL(for: id) else { throw RecordingStoreError.noAudio }
+            let copyID = try recordingStore.copyAudioForTranscription(metadata, from: folder, configuration: configuration)
+            errorResetTask?.cancel()
+            resetToIdle()
+            processRecording(
+                copyID, configuration: configuration,
+                delivery: DeliveryOptions(targetApplication: nil, autoPaste: false, restoreClipboard: false, inPanel: true)
+            )
+        } catch {
+            showError(error.localizedDescription)
+        }
+        return true
+    }
 
     func trashRecording(_ card: RecordingCard) {
         if card.archived {
@@ -1422,8 +1317,4 @@ extension DictationController {
     func revealRecording(_ card: RecordingCard) {
         card.archived ? revealHistoryTranscript(card.id) : revealPendingRecording(card.id)
     }
-}
-
-struct FinalTranscriptTimeout: LocalizedError {
-    var errorDescription: String? { "Timed out." }
 }

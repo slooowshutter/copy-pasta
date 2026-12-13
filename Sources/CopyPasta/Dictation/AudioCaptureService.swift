@@ -59,19 +59,36 @@ struct AudioCaptureProgress {
     }
 }
 
+@MainActor
 protocol AudioRecording: AnyObject {
     var url: URL { get }
     var delegate: (any AVAudioRecorderDelegate)? { get set }
     var isMeteringEnabled: Bool { get set }
     var isRecording: Bool { get }
     var currentTime: TimeInterval { get }
+    var interruption: String? { get }
+    var liveCaptureInterrupted: Bool { get }
     func record() -> Bool
     func stop()
     func updateMeters()
     func averagePower(forChannel channelNumber: Int) -> Float
 }
 
+extension AudioRecording {
+    var interruption: String? { nil }
+    var liveCaptureInterrupted: Bool { false }
+}
+
 extension AVAudioRecorder: AudioRecording {}
+
+private final class RecordingActivity {
+    private let token = ProcessInfo.processInfo.beginActivity(
+        options: [.idleSystemSleepDisabled, .idleDisplaySleepDisabled],
+        reason: "CopyPasta is recording audio"
+    )
+
+    deinit { ProcessInfo.processInfo.endActivity(token) }
+}
 
 /// Records each microphone segment to its own AAC file. A failed recorder stays owned until
 /// Stop finalizes it, so recovery can preserve that file before starting a new segment.
@@ -79,29 +96,25 @@ extension AVAudioRecorder: AudioRecording {}
 final class AudioCaptureService: NSObject, AVAudioRecorderDelegate {
     private let fileManager: FileManager
     private let makeRecorder: (URL) throws -> any AudioRecording
+    private let makeLiveInput: @MainActor () -> any LiveAudioInput
     private let inputDeviceProvider: () -> AudioInputDeviceInfo
     private let clock: () -> TimeInterval
     private var recorder: (any AudioRecording)?
-    private var recordingActivity: NSObjectProtocol?
+    private var recordingActivity: RecordingActivity?
     private var displayedLevel: Float = 0
     private var progress = AudioCaptureProgress(startedAt: 0)
     private var recorderError: String?
     private(set) var inputDevice: AudioInputDeviceInfo?
     private(set) var recordedDuration: TimeInterval = 0
+    private var liveInterrupted = false
+    var liveCaptureInterrupted: Bool { liveInterrupted || recorder?.liveCaptureInterrupted == true }
 
     init(
         fileManager: FileManager = .default,
         makeRecorder: @escaping (URL) throws -> any AudioRecording = { url in
-            try AVAudioRecorder(
-                url: url,
-                settings: [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVSampleRateKey: 16_000,
-                    AVNumberOfChannelsKey: 1,
-                    AVEncoderBitRateKey: 32_000
-                ]
-            )
+            try AVAudioRecorder(url: url, settings: AudioCaptureService.aacSettings)
         },
+        makeLiveInput: @escaping @MainActor () -> any LiveAudioInput = { EngineAudioInput() },
         inputDeviceProvider: @escaping () -> AudioInputDeviceInfo = {
             AudioCaptureService.defaultInputDeviceInfo()
         },
@@ -109,15 +122,19 @@ final class AudioCaptureService: NSObject, AVAudioRecorderDelegate {
     ) {
         self.fileManager = fileManager
         self.makeRecorder = makeRecorder
+        self.makeLiveInput = makeLiveInput
         self.inputDeviceProvider = inputDeviceProvider
         self.clock = clock
         super.init()
     }
 
-    deinit {
-        if let recordingActivity {
-            ProcessInfo.processInfo.endActivity(recordingActivity)
-        }
+    nonisolated static var aacSettings: [String: Any] {
+        [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 16_000,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 32_000
+        ]
     }
 
     var isRecording: Bool {
@@ -134,6 +151,33 @@ final class AudioCaptureService: NSObject, AVAudioRecorderDelegate {
 
     @discardableResult
     func start(at fileURL: URL) throws -> AudioInputDeviceInfo {
+        try start(at: fileURL, create: { try makeRecorder(fileURL) })
+    }
+
+    @discardableResult
+    func start(
+        at fileURL: URL, liveSampleRate: Double,
+        onChunk: @escaping @MainActor (Data) -> Void
+    ) throws -> AudioInputDeviceInfo {
+        do {
+            return try start(at: fileURL) {
+                liveInterrupted = false
+                return try RealtimeAudioCaptureService(
+                    url: fileURL, input: makeLiveInput(), sampleRate: liveSampleRate, onChunk: onChunk
+                )
+            }
+        } catch AudioCaptureError.inputUnavailable {
+            liveInterrupted = true
+            // Some devices allow AVAudioRecorder even when the input tap cannot start.
+            // A tap that already produced samples owns its file. Never start over it.
+            guard !fileManager.fileExists(atPath: fileURL.path) else {
+                throw AudioCaptureError.inputUnavailable
+            }
+            return try start(at: fileURL)
+        }
+    }
+
+    private func start(at fileURL: URL, create: () throws -> any AudioRecording) throws -> AudioInputDeviceInfo {
         guard recorder == nil else {
             throw AudioCaptureError.alreadyRecording
         }
@@ -150,22 +194,20 @@ final class AudioCaptureService: NSObject, AVAudioRecorderDelegate {
             withIntermediateDirectories: true
         )
         let device = currentInputDeviceInfo()
-        let recorder = try makeRecorder(fileURL)
+        let recorder = try create()
         recorder.isMeteringEnabled = true
         recorder.delegate = self
         guard recorder.record() else {
             recorder.delegate = nil
             recorder.stop()
+            recordedDuration = recorder.currentTime
             throw AudioCaptureError.inputUnavailable
         }
 
         self.recorder = recorder
         inputDevice = device
         progress = AudioCaptureProgress(startedAt: clock())
-        recordingActivity = ProcessInfo.processInfo.beginActivity(
-            options: [.idleSystemSleepDisabled, .idleDisplaySleepDisabled],
-            reason: "CopyPasta is recording audio"
-        )
+        recordingActivity = RecordingActivity()
         displayedLevel = 0
         return device
     }
@@ -175,6 +217,10 @@ final class AudioCaptureService: NSObject, AVAudioRecorderDelegate {
         guard let recorder else { return .healthy }
         observeProgress(recorder)
         if let recorderError { return .interrupted(recorderError) }
+        if let message = recorder.interruption {
+            liveInterrupted = true
+            return .interrupted(message)
+        }
         guard recorder.isRecording else {
             return .interrupted("The local microphone recorder stopped unexpectedly.")
         }
@@ -191,11 +237,12 @@ final class AudioCaptureService: NSObject, AVAudioRecorderDelegate {
         guard let recorder else {
             throw AudioCaptureError.recordingFailed("No recording is active.")
         }
-        defer { endRecordingActivity() }
+        defer { recordingActivity = nil }
         observeProgress(recorder)
         let fileURL = recorder.url
         recorder.delegate = nil
         recorder.stop()
+        if recorder.liveCaptureInterrupted { liveInterrupted = true }
         self.recorder = nil
         displayedLevel = 0
 
@@ -256,12 +303,6 @@ final class AudioCaptureService: NSObject, AVAudioRecorderDelegate {
     private func fileSize(at url: URL) -> Int64 {
         let attributes = try? fileManager.attributesOfItem(atPath: url.path)
         return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-    }
-
-    private func endRecordingActivity() {
-        guard let recordingActivity else { return }
-        ProcessInfo.processInfo.endActivity(recordingActivity)
-        self.recordingActivity = nil
     }
 
     nonisolated static func defaultInputDeviceInfo() -> AudioInputDeviceInfo {

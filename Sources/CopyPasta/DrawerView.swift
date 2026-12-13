@@ -54,9 +54,11 @@ struct DrawerView: View {
     @ObservedObject var state: DrawerState
     unowned let ctrl: PanelController
     @ObservedObject private var settings = AppSettings.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @FocusState private var editorFocused: Bool
     @State private var scrolledID: Int64?
+    @State private var pinScroll = PinboardDrop.EdgeScroll()
     @State private var scrolledRecordingID: UUID?
 
     // Panel background: Liquid Glass when the setting is on and the OS + SDK support it,
@@ -236,7 +238,8 @@ struct DrawerView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .font(.system(size: 14))
-            PanelTextField(text: $state.query, placeholder: "Search \(state.showingRecordings ? "Recordings" : state.currentBoard?.name ?? "Clipboard")…")
+            PanelTextField(text: $state.query, placeholder: state.showingRecordings
+                           ? "Search Recordings…" : "Search titles and text in Clipboard and all pinboards…")
             Button { state.searchOpen = false; state.query = "" } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 14))
@@ -264,38 +267,67 @@ struct DrawerView: View {
     // MARK: - Cards
 
     private var cards: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 14) {   // + the cards' 3pt ring margins = a 20pt gap
-                ForEach(Array(state.items.enumerated()), id: \.element.id) { index, item in
-                    CardView(item: item, selected: state.selectedIndices.contains(index), boardColor: state.currentBoard?.color,
-                             titleDraft: state.titleFieldID != nil && state.titlingIDs.contains(item.id) ? state.titleDraft : nil,
-                             titleField: state.titleFieldID == item.id
-                                ? .init(text: $state.titleDraft, done: { ctrl.finishTitling(save: $0) }) : nil)
-                        .id(item.id)
-                        .onTapGesture { ctrl.cardClicked(at: index) }
-                        .onDrag { ctrl.beginDrag(item, at: index) }
-                        .contextMenu { cardMenu(for: item, at: index) }
-                        .transition(.opacity.combined(with: .scale(scale: 0.95)))
-                        .onAppear {
-                            // Infinite scroll: fetch the next page as the end comes into view.
-                            if index >= state.items.count - 20 { state.loadMore() }
-                        }
+        GeometryReader { viewport in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: PinboardDrop.spacing) {
+                    ForEach(Array(state.displayedItems.enumerated()), id: \.element.id) { index, item in
+                        card(item, at: index)
+                    }
                 }
+                .scrollTargetLayout()
+                // One stationary target includes the gaps and the space after the last card.
+                .frame(minWidth: max(0, viewport.size.width - 34), alignment: .leading)
+                .contentShape(Rectangle())
+                .onGeometryChange(for: CGRect.self) { $0.bounds(of: .named("cardRow")) ?? .zero }
+                    action: { pinScroll.viewport = $0 }
+                .onDrop(of: [.copyPastaCard], delegate: PinboardDrop(ctrl: ctrl, reduceMotion: reduceMotion,
+                                                                  scroll: pinScroll, scrolledID: $scrolledID))
             }
-            .scrollTargetLayout()
+            .coordinateSpace(.named("cardRow"))
+            .contentMargins(.horizontal, 17, for: .scrollContent)
+            .contentMargins(.vertical, 4, for: .scrollContent)
+            .scrollPosition(id: $scrolledID, anchor: .center)
         }
-        // Reserves consistent room at both scroll extremes so the first/last card
-        // always keeps its gap (fixes missing-left-pad and collapsing-right-gap).
-        .contentMargins(.horizontal, 17, for: .scrollContent)
-        .contentMargins(.vertical, 4, for: .scrollContent)
-        .scrollPosition(id: $scrolledID, anchor: .center)
-        .onChange(of: state.selection) {
-            guard state.items.indices.contains(state.selection) else { return }
+        // A drop selects the cards in the gap. Keep them under the pointer
+        // instead of recentering the entire row when the preview ends.
+        .onChange(of: state.pinMove == nil ? state.selection : nil) { old, new in
+            guard old != nil, let new, state.items.indices.contains(new) else { return }
             withAnimation(.easeOutStrong(0.18)) {
-                scrolledID = state.items[state.selection].id
+                scrolledID = state.items[new].id
             }
         }
         .onChange(of: state.shownTick) { scrolledID = state.items.first?.id }
+        .onChange(of: state.query) { scrolledID = state.items.first?.id }
+    }
+
+    private func card(_ item: ClipItem, at index: Int) -> some View {
+        let board = state.boards.first { $0.id == item.boardID }
+        let lifted = state.pinMove?.gap.contains(index) == true
+        return CardView(item: item, selected: state.pinMove == nil && state.selectedIndices.contains(index),
+                        boardColor: board?.color,
+                        searchSource: state.query.isEmpty ? nil : (board?.name ?? "Clipboard"),
+                        titleDraft: state.titleFieldID != nil && state.titlingIDs.contains(item.id) ? state.titleDraft : nil,
+                        titleField: state.titleFieldID == item.id
+                            ? .init(text: $state.titleDraft, done: { ctrl.finishTitling(save: $0) }) : nil)
+            .id(item.id)
+            .onTapGesture { ctrl.cardClicked(at: index) }
+            .onDrag { ctrl.beginDrag(item, at: index) }
+            .contextMenu { cardMenu(for: item, at: index) }
+            .opacity(lifted ? 0 : 1)
+            .overlay {
+                if lifted {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(.white.opacity(0.06))
+                        .strokeBorder(.white.opacity(0.35), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                        .padding(3)
+                        .allowsHitTesting(false)
+                }
+            }
+            .zIndex(lifted ? -1 : 0)
+            .transition(.opacity.combined(with: .scale(scale: 0.95)))
+            .onAppear {
+                if index >= state.items.count - 20 { state.loadMore() }
+            }
     }
 
     /// The Recordings tab's cards (RecordingCards.swift): one per dictation.
@@ -338,6 +370,9 @@ struct DrawerView: View {
         }
         if card.audioBytes > 0 {
             Button(state.playingID == card.id ? "Stop" : "Play Recording") { ctrl.perform(.play, on: card) }
+            if card.archived {
+                Button("Transcribe Saved Audio Again") { ctrl.perform(.transcribeAgain, on: card) }
+            }
         }
         if let primary = card.primary { Button(primary.label) { ctrl.perform(primary.action, on: card) } }
         Divider()
@@ -440,7 +475,7 @@ struct BoardChip: View {
             .fill(board.color.opacity(dropTargeted ? 0.4 : 0)))
         .scaleEffect(dropTargeted ? 1.08 : 1)
         .animation(.easeOutStrong(dropTargeted ? 0.12 : 0.3), value: dropTargeted)
-        .onDrop(of: [.item], delegate: BoardDrop(boardID: board.id, ctrl: ctrl, targeted: $dropTargeted))
+        .onDrop(of: [.copyPastaCard], delegate: BoardDrop(boardID: board.id, ctrl: ctrl, targeted: $dropTargeted))
         .contextMenu {
             Button("Rename") { ctrl.beginRename(board.id) }
             Menu("Color") {
@@ -456,14 +491,75 @@ struct BoardChip: View {
     }
 }
 
+/// The pointer crosses card centers in the original row. Animated neighbors
+/// never become new drop targets underneath a stationary pointer.
+private struct PinboardDrop: DropDelegate {
+    static let spacing: CGFloat = 14
+    static let width = CardView.width + 6 // selection ring
+    unowned let ctrl: PanelController
+    let reduceMotion: Bool
+    let scroll: EdgeScroll
+    @Binding var scrolledID: Int64?
+
+    static func slot(at x: CGFloat) -> Int {
+        return max(0, Int(ceil((x - width / 2) / (width + spacing))))
+    }
+
+    /// AppKit sends periodic drag updates at rest. Dwell slightly at an edge
+    /// before stepping through the board, one card at a time.
+    final class EdgeScroll {
+        var viewport: CGRect = .zero
+        var direction = 0
+        private var nextStep: TimeInterval = 0
+
+        func target(at x: CGFloat) -> Int? {
+            guard !viewport.isEmpty else { return nil }
+            let edge = x < viewport.minX + 52 ? -1 : x > viewport.maxX - 52 ? 1 : 0
+            let now = ProcessInfo.processInfo.systemUptime
+            if direction != edge {
+                direction = edge
+                nextStep = now + 0.3
+            }
+            guard edge != 0, now >= nextStep else { return nil }
+            nextStep = now + 0.25
+            let center = (viewport.midX - width / 2) / (width + spacing)
+            return Int(center.rounded()) + edge
+        }
+    }
+
+    func validateDrop(info: DropInfo) -> Bool { ctrl.state.canMovePins(ctrl.dragged) }
+    func dropEntered(info: DropInfo) {
+        scroll.direction = 0
+        preview(info)
+    }
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        preview(info)
+        return DropProposal(operation: .move)
+    }
+    private func preview(_ info: DropInfo) {
+        withAnimation(reduceMotion ? nil : .easeOutStrong(0.2)) {
+            ctrl.state.previewPinMove(ctrl.dragged, before: Self.slot(at: info.location.x))
+            if let index = scroll.target(at: info.location.x), ctrl.state.items.indices.contains(index) {
+                scrolledID = ctrl.state.displayedItems[index].id
+            }
+        }
+    }
+    func dropExited(info: DropInfo) {
+        withAnimation(reduceMotion ? nil : .easeOutStrong(0.2)) { ctrl.state.cancelPinMove() }
+    }
+    func performDrop(info: DropInfo) -> Bool {
+        ctrl.dropInPinboard(before: Self.slot(at: info.location.x))
+    }
+}
+
 /// Pins the cards dragged from the panel to the board; ignores drags from other apps.
 private struct BoardDrop: DropDelegate {
     let boardID: Int64
     unowned let ctrl: PanelController
     @Binding var targeted: Bool
 
-    func validateDrop(info: DropInfo) -> Bool { ctrl.isDraggingCards }
-    func dropEntered(info: DropInfo) { targeted = ctrl.isDraggingCards }
+    func validateDrop(info: DropInfo) -> Bool { !ctrl.dragged.isEmpty }
+    func dropEntered(info: DropInfo) { targeted = !ctrl.dragged.isEmpty }
     func dropExited(info: DropInfo) { targeted = false }
     func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .copy) }
     func performDrop(info: DropInfo) -> Bool {
@@ -601,6 +697,7 @@ struct CardView: View {
     let item: ClipItem
     let selected: Bool
     var boardColor: Color?
+    var searchSource: String?
     /// ⌘T: the title being typed, shown in place of this card's; `titleField` on the card
     /// it's typed in.
     var titleDraft: String? = nil
@@ -656,7 +753,8 @@ struct CardView: View {
             } else {
                 Text(title).font(.system(size: 13.5, weight: .semibold))
             }
-            Text(age).font(.system(size: 11)).opacity(0.8)
+            Text(searchSource.map { "\($0) · \(age)" } ?? age)
+                .font(.system(size: 11)).opacity(0.8)
         }
         .lineLimit(1)
         .foregroundStyle(.white)

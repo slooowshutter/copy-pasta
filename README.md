@@ -61,14 +61,15 @@ The panel slides up from the bottom of the screen, over the Dock, without taking
 ![Every kind of card: rich text, links, images, files, code, messages](docs/images/cards.png)
 
 - **`⇧⌘V`** — open / close the panel (rebindable in Settings › Shortcuts)
-- **Type** (or `⌘F`) — search everything in the current tab
+- **Type** (or `⌘F`) — search card titles, text and source apps across Clipboard and every pinboard. Title matches come first. Each result shows where it lives. `Esc` returns to your original tab. Recordings searches its own transcripts.
 - **`← →`** — move between cards; **`⌘← ⌘→`** — switch tabs
 - **`Enter`** / double-click — paste the selection into the app you were in
 - **`Shift`-click** / **`⇧← →`** — select a range to paste together
 - **`⌘`-click** — add a card to the selection, or take it out
 - **`⌘E`** — edit the selected text item; **`⌘⌫`** — delete the selection
 - **`⌘T`** — give the selected cards a title (one for all of them, shown in place of "Text"; searchable); also right-click › Rename
-- **Drag a card** — into another app (an image lands as a file), or onto a pinboard tab to pin it (drags the whole selection if the card is part of one)
+- **Drag within a pinboard** — neighboring cards slide aside to show where your selection will land. Hold near either edge to scroll. Drop to save the order. Clear search first to arrange a board.
+- **Drag to another pinboard tab** to move the selection there. Dragging from Clipboard keeps a copy in history. You can also drag a card into another app (an image lands as a file).
 - **Right-click a card** — paste, copy, pin to a board, delete
 - **Click the open board** — rename it; **right-click a board** — rename, color, delete
 - **Recordings tab** — your dictations, newest first (see [Dictation](#dictation))
@@ -94,19 +95,32 @@ Both use [OpenRouter](https://openrouter.ai). Paste your key in **Settings › A
 
 ## Dictation
 
-Press **`⌥⇧⌘Space`** in any app and talk; press it again to stop. The Island at the top of the screen shows the recording, and the text as you speak if live transcription is on. When you stop, CopyPasta pastes the transcript into the app you were in (it's also on the clipboard). While recording you can attach a screenshot of that app as context, so names on screen are spelled right. To see what's under the Island, click its eye: it tucks into the notch (the timer on the left, the eye on the right to bring it back) and stays that way until you click the eye again.
+Press **`⌥⇧⌘Space`** to talk. The words appear at the top of the screen. Press the shortcut again to finish. The live recognizer can still refine the last words as you stop. CopyPasta pastes the completed text you see and saves the same text in history. There’s no second transcription or cleanup pass in live mode.
 
-![The dictation Island: recording, words coming in, screen attached, finishing, failed, hidden with the eye](docs/images/dictation-island.jpg)
+Click the eye to tuck the Island into the notch while you record. The timer stays visible. Click the eye again to bring the Island back.
 
-It needs an [OpenRouter](https://openrouter.ai) key, the same one Copy Tricks uses, and live transcription (text while you speak) also needs an **OpenAI** key: paste both in **Settings › API Keys**. Both keys stay on this Mac, in files only you can read. Optional text cleanup has a model edit the transcript (fillers, punctuation) with instructions you can change, and a personal dictionary helps with names and jargon.
+![The dictation Island with live words, optional OpenAI screen context, recovery controls and the compact view](docs/images/dictation-island.jpg)
+
+### Choose a provider
+
+- **Gemini** is the default for new installs. Paste a [Google AI Studio key](https://aistudio.google.com/apikey) in **Settings › API Keys › Gemini**. Existing OpenAI users can keep their setup until they add a Gemini key. An explicit choice in **Settings › Dictation › Provider** always wins.
+- **OpenAI** uses an OpenAI key for GPT Live Transcribe and an [OpenRouter](https://openrouter.ai) key for saved recordings. You can change the live delay and saved recording model. OpenAI also lets you attach text from a screenshot during dictation.
+
+Both options use **Settings › Dictation › Personal Dictionary**. Add one name or phrase per line with the spelling you want. The live service receives these hints as recording starts. Retry uses the dictionary and provider selected when you retry. Spelling hints can improve recognition without guaranteeing an exact match.
+
+[Gemini Transcribe Live 1](https://aistudio.google.com/docs/models/gemini-transcribe-live-1#feature-support-and-limitations) accepts up to 1,000 terms and allows up to ten minutes per live session. If the session ends early, CopyPasta continues saving the recording on your Mac. To transcribe a longer recording only after you stop, turn off **Live transcription**. That mode also offers an optional text cleanup step through OpenRouter.
 
 ### Recordings
 
-Every recording is saved before it's sent, so nothing is lost when the network drops. The panel's **Recordings** tab shows them all, newest first: the one in progress (words coming in), finished transcripts (`Enter` pastes, `⌘C` copies, `Space` plays the audio), and any that failed or weren't sent, with what was kept and what went wrong.
+As you speak, CopyPasta streams microphone audio to the selected live service and saves audio on your Mac. If the connection fails, CopyPasta keeps the available audio and draft. It waits for you to choose **Retry** before sending that file. No partial transcript is pasted automatically.
+
+The **Recordings** tab shows the current recording, finished transcripts and any that need attention. Press `Enter` to paste, `⌘C` to copy, or `Space` to play audio. The red stop button on the Island keeps the recording without finishing or pasting. It can’t recall audio that was already streamed.
 
 ![The Recordings tab in the panel](docs/images/recordings-tab.png)
 
-A failed card's main button fixes it: **Retry** transcribes the saved audio again right in the card, with the panel still open, and the card turns into the transcript, ready to paste. **Add Key…** opens Settings when the OpenRouter key is missing; **Send Anyway** sends one that was kept without being sent (too short, or cancelled).
+- **Retry** sends the saved audio to [Gemini Transcribe 1](https://aistudio.google.com/docs/transcribe?generate-content=true) or the selected OpenRouter model. A retry in the panel leaves the clipboard alone and shows its result in the card.
+- **Add Key…** opens Settings if the required key is missing. **Send Audio** transcribes a recording you kept for later.
+- If a finished transcript contains a mistake, right-click its card and choose **Transcribe Saved Audio Again**. This sends the audio for a new file transcription and keeps the original card for comparison.
 
 ![Every state of a recording card](docs/images/recording-cards.png)
 
@@ -120,8 +134,8 @@ Open from the menu bar icon › **Settings…**, or the panel's **•••** me
 
 - **General** — launch at login, menu bar icon, sound effects, Liquid Glass panel background, paste into the active app or only copy (and its Accessibility status), how long to keep history
 - **Shortcuts** — rebind Activate CopyPasta and Start / Stop Dictation: click one and press the new keys (a reset arrow appears once it's changed). If another app (the real Paste, Maccy, …) already uses one, CopyPasta warns you here (and at launch, for open/close). Copy Tricks are turned on or off here too
-- **Dictation** — pasting and restoring the clipboard, live transcription (delay), saved-audio model, text cleanup (model, instructions), personal dictionary
-- **API Keys** — the OpenRouter key (Copy Tricks, dictation) and Copy Tricks' model, and the OpenAI key (live transcription)
+- **Dictation** — provider, live transcription, saved recording model, personal dictionary, paste and clipboard settings, optional file cleanup
+- **API Keys** — Gemini, OpenAI and OpenRouter keys, plus the Copy Tricks model. Keys are stored in private files on this Mac.
 
 | General | Shortcuts | Dictation |
 | --- | --- | --- |
@@ -155,10 +169,14 @@ swift build
 .build/debug/CopyPasta --check-migration     # Pastey → CopyPasta move, on throwaway folders
 .build/debug/CopyPasta --check-copy-tricks   # language detection, whitespace handling
 .build/debug/CopyPasta --check-dictation-import   # SuperSamuel → CopyPasta copy, on throwaway folders
-swift test                                   # dictation's tests (the two paid API checks are opt-in)
+swift test                                   # offline tests by default
 ```
 
-`dictation/` holds dictation's benchmarks and notes: `CopyPasta benchmark --help` compares transcription strategies on a folder of audio clips, `dictation/benchmark/recording_benchmark.py` compares models on your Transcript History, and `VALIDATION.md` / `MODEL_RESEARCH.md` record how the defaults were chosen.
+To check both Gemini endpoints, set `GEMINI_API_KEY` in the test environment and run `COPYPASTA_GEMINI_TEST=1 swift test --filter testGoogleLiveAndFileAPIs`. This makes two paid requests with a short sentence generated by macOS. It does not read your recordings or saved keys.
+
+`CopyPasta benchmark --help` shows how to compare transcription strategies on a folder of audio clips. [The Python benchmark](dictation/benchmark/recording_benchmark.py) compares models using recordings from Transcript History and sends samples to remote services.
+
+[Validation](dictation/VALIDATION.md) and [model research](dictation/MODEL_RESEARCH.md) document the earlier OpenAI workflow. [Transcription research](dictation/TRANSCRIPTION_RESEARCH.md) compares live and saved recognition and explains the switch to Gemini.
 
 History is stored in a SQLite database at `~/Library/Application Support/CopyPasta/copypasta.db`.
 

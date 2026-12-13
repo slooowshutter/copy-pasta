@@ -94,16 +94,16 @@ final class RealtimeTranscriptionServiceTests: XCTestCase {
         XCTAssertEqual(components.queryItems, [URLQueryItem(name: "intent", value: "transcription")])
     }
 
-    func testAssemblerPreservesTurnOrderWhenCompletionsArriveOutOfOrder() {
+    func testAssemblerPreservesTurnOrderWhenCompletionsArriveOutOfOrder() throws {
         var assembler = RealtimeTranscriptAssembler()
         assembler.append(delta: "Second draft", itemID: "second")
-        assembler.complete(transcript: "Second final.", itemID: "second")
+        try assembler.complete(transcript: "Second final.", itemID: "second")
         assembler.registerCommittedItem("first")
         assembler.registerCommittedItem("second", previousItemID: "first")
         assembler.append(delta: "First draft", itemID: "first")
         XCTAssertEqual(assembler.combinedText, "First draft Second final.")
         XCTAssertEqual(assembler.pendingItemIDs, ["first"])
-        assembler.complete(transcript: "First final.", itemID: "first")
+        try assembler.complete(transcript: "First final.", itemID: "first")
         assembler.append(delta: "stale delta", itemID: "first")
         assembler.registerCommittedItem("first")
         XCTAssertEqual(assembler.combinedText, "First final. Second final.")
@@ -287,6 +287,30 @@ final class RealtimeTranscriptionServiceTests: XCTestCase {
         }
         XCTAssertEqual(service.currentTranscript, "Useful partial.")
         XCTAssertNotNil(service.failureMessage)
+    }
+
+    @MainActor
+    func testEmptyCompletionCannotDropTheLastSpokenWords() async throws {
+        let socket = FakeRealtimeSocket()
+        let service = RealtimeTranscriptionService(makeSocket: { _ in socket }) { _ in }
+        defer { service.cancel() }
+        try await service.start(apiKey: "test", transcriptionContext: "")
+        service.appendAudio(pcm(milliseconds: 100, amplitude: 0.1) + pcm(milliseconds: 500, amplitude: 0))
+        service.appendAudio(pcm(milliseconds: 200, amplitude: 0.1))
+        let result = Task { try await service.finish() }
+        try await waitUntil { socket.commits.count == 2 }
+        socket.push(["type": "input_audio_buffer.committed", "item_id": "first"])
+        socket.push(["type": "input_audio_buffer.committed", "item_id": "second"])
+        socket.push(["type": "conversation.item.input_audio_transcription.completed", "item_id": "first", "transcript": "Useful partial."])
+        socket.push(["type": "conversation.item.input_audio_transcription.delta", "item_id": "second", "delta": "More words"])
+        socket.push(["type": "conversation.item.input_audio_transcription.completed", "item_id": "second", "transcript": " "])
+        do {
+            _ = try await result.value
+            XCTFail("An empty completion must not erase the second turn and deliver the first alone")
+        } catch {
+            XCTAssertNotNil(service.failureMessage)
+        }
+        XCTAssertEqual(service.currentTranscript, "Useful partial. More words")
     }
 
     @MainActor

@@ -1,6 +1,11 @@
 import AppKit
 import AVFoundation
 import SwiftUI
+import UniformTypeIdentifiers
+
+extension UTType {
+    static let copyPastaCard = UTType(exportedAs: "com.marclamy.copypasta.card", conformingTo: .data)
+}
 
 final class DrawerState: ObservableObject {
     static let pageSize = 200
@@ -12,6 +17,7 @@ final class DrawerState: ObservableObject {
     @Published var shownTick = 0
     @Published var boards: [Board] = []
     @Published var currentBoardID: Int64?
+    @Published private(set) var pinMove: PinMove?
     @Published var searchOpen = false
     @Published var isPaused = false
     @Published var editingItem: ClipItem?     // non-nil while the text editor is open
@@ -54,6 +60,57 @@ final class DrawerState: ObservableObject {
         selectedIndices.sorted().compactMap { items.indices.contains($0) ? items[$0] : nil }
     }
 
+    /// The slot is measured in the original row, even while the neighbors slide.
+    /// Only the presentation changes until the mouse is released.
+    struct PinMove {
+        let sources: IndexSet
+        let slot: Int
+
+        var gap: Range<Int> {
+            let first = slot - sources.count(in: 0..<slot)
+            return first..<(first + sources.count)
+        }
+    }
+
+    var displayedItems: [ClipItem] {
+        guard let pinMove else { return items }
+        var order = items
+        order.move(fromOffsets: pinMove.sources, toOffset: pinMove.slot)
+        return order
+    }
+
+    func canMovePins(_ dragged: [ClipItem]) -> Bool {
+        guard let currentBoardID, !showingRecordings, query.isEmpty, !dragged.isEmpty else { return false }
+        return dragged.allSatisfy { $0.boardID == currentBoardID }
+    }
+
+    func previewPinMove(_ dragged: [ClipItem], before slot: Int) {
+        guard canMovePins(dragged) else { return cancelPinMove() }
+        let slot = min(max(slot, 0), items.count)
+        guard pinMove?.slot != slot else { return }
+        let ids = Set(dragged.map(\.id))
+        let sources = IndexSet(items.indices.filter { ids.contains(items[$0].id) })
+        guard sources.count == dragged.count else { return cancelPinMove() }
+        pinMove = PinMove(sources: sources, slot: slot)
+    }
+
+    func cancelPinMove() {
+        if pinMove != nil { pinMove = nil }
+    }
+
+    func commitPinMove(in db: DB) -> Bool {
+        guard let pinMove, let currentBoardID else { return false }
+        defer { cancelPinMove() }
+        let order = displayedItems
+        if order != items {
+            guard db.savePinOrder(order.map(\.id), on: currentBoardID) else { return false }
+            items = order
+        }
+        selectSingle(pinMove.gap.lowerBound)
+        if pinMove.gap.count > 1 { extend(to: pinMove.gap.upperBound - 1) }
+        return true
+    }
+
     /// Move the cursor and collapse to a single selection.
     func selectSingle(_ index: Int) {
         selection = index
@@ -82,10 +139,11 @@ final class DrawerState: ObservableObject {
         anchor = selection
     }
 
-    /// Re-query the current board + search. `keepPosition` (refreshes while the user
+    /// Refresh the current tab or global card search. `keepPosition` (refreshes while the user
     /// is mid-scroll) keeps the pages already loaded and the selected item; otherwise
     /// start over at the top.
     func reload(keepPosition: Bool = false) {
+        cancelPinMove()
         boards = DB.shared.boards()
         if showingRecordings {
             let selectedID = keepPosition ? selectedRecording?.id : nil
@@ -154,8 +212,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var host: NSView!
     /// Closing: orders the panel out and runs hide()'s completion.
     private var afterHide: (() -> Void)?
-    /// Cards being dragged, for a drop on a pinboard tab (see drop(onBoard:)).
-    private var dragged: [ClipItem] = []
+    /// The original selection stays fixed while neighboring cards make room.
+    private(set) var dragged: [ClipItem] = []
 
     init(watcher: ClipboardWatcher) {
         self.watcher = watcher
@@ -244,6 +302,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         guard shown else { return }
         shown = false
         dragged = []
+        state.cancelPinMove()
         stopPlayback()
         removeKeyMonitor()
         state.editingItem = nil     // discard any in-progress edit
@@ -623,6 +682,9 @@ final class PanelController: NSObject, NSWindowDelegate {
                 // In the card, panel open: it shows the progress, then the transcript to paste.
                 if !app.dictation.retryInPanel(card.id) { NSSound.beep() }
                 refreshRecordings()
+            case .transcribeAgain:
+                if !app.dictation.transcribeAgainInPanel(card.id) { NSSound.beep() }
+                refreshRecordings()
             case .addKey:
                 app.openSettings(pane: "API Keys")
                 hide()
@@ -751,7 +813,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func pin(_ items: [ClipItem], to boardID: Int64) {
         items.forEach { DB.shared.pin($0, to: boardID) }
-        if state.currentBoardID == boardID { state.reload(keepPosition: true) }
+        if state.currentBoardID == boardID || !state.query.isEmpty { state.reload(keepPosition: true) }
     }
 
     func pinToNewBoard(_ items: [ClipItem]) {
@@ -762,28 +824,38 @@ final class PanelController: NSObject, NSWindowDelegate {
         if !state.searchOpen { state.renamingBoardID = board.id }   // search hides the chips
     }
 
-    /// A card starts dragging: out to another app (as a file, text or link), or onto a
-    /// pinboard tab. A card that's part of a multi-selection carries the whole selection.
+    /// Keep the usual text/file representation for other apps. Only our own
+    /// drags carry the marker accepted by the row and the pinboard tabs.
     func beginDrag(_ item: ClipItem, at index: Int) -> NSItemProvider {
+        state.cancelPinMove()
+        lastClick = nil
         dragged = state.selectedIndices.contains(index) && state.selectedIndices.count > 1
             ? state.selectedItems : [item]
-        return DB.shared.itemProvider(for: item)
+        let provider = DB.shared.itemProvider(for: item)
+        provider.registerDataRepresentation(for: .copyPastaCard, visibility: .ownProcess) { complete in
+            complete(Data(), nil)
+            return nil
+        }
+        return provider
     }
 
-    /// Pinboard tabs only take cards dragged from the panel, not drops from other apps.
-    var isDraggingCards: Bool { !dragged.isEmpty }
+    func dropInPinboard(before slot: Int) -> Bool {
+        state.previewPinMove(dragged, before: slot)
+        dragged = []
+        return state.commitPinMove(in: .shared)
+    }
 
-    /// ponytail: SwiftUI reports no drag end, so after dragging a card out to another
-    /// app, a drop from elsewhere onto a tab would still pin that card until the panel
-    /// next shows or hides. Rare; a custom drag type would close it if it ever matters.
     func drop(onBoard id: Int64) -> Bool {
         guard !dragged.isEmpty else { return false }
+        state.cancelPinMove()
         let items = dragged
         dragged = []
         items.forEach { DB.shared.pin($0, to: id) }
         // From one pinboard to another is a move, like dragging between folders. From the
         // clipboard history it's a copy: history keeps rolling on its own.
-        if let from = state.currentBoardID, from != id { items.forEach { DB.shared.delete($0) } }
+        for item in items where item.boardID != nil && item.boardID != id {
+            DB.shared.delete(item)
+        }
         // Follow the cards to their new board, selected (they're the newest, at the front).
         activateBoard(id)
         if !state.items.isEmpty {
@@ -861,6 +933,16 @@ final class PanelController: NSObject, NSWindowDelegate {
         let trimmed = state.titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = trimmed.isEmpty ? nil : trimmed
         DB.shared.setTitle(title, for: Array(ids))
+        // A rename can change both which results match and their order.
+        if !state.query.isEmpty {
+            state.reload(keepPosition: true)
+            let remaining = state.items.indices.filter { ids.contains(state.items[$0].id) }
+            if let first = remaining.first {
+                if !remaining.contains(state.selection) { state.selectSingle(first) }
+                state.selectedIndices = Set(remaining)
+            }
+            return
+        }
         // In place, not reloaded: a reload would collapse a multi-selection.
         state.items = state.items.map { item in
             var item = item

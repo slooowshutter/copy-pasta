@@ -159,6 +159,41 @@ final class RecordingStore {
         return session
     }
 
+    /// Keep a completed transcript immutable. An explicit second opinion gets a new
+    /// recording containing only audio, with no draft, screenshot, or cached results.
+    func copyAudioForTranscription(
+        _ source: TranscriptHistoryMetadata, from folder: URL, configuration: RecordingConfiguration
+    ) throws -> UUID {
+        guard !source.audio.isEmpty else { throw RecordingStoreError.noAudio }
+        var copy = try createSession(
+            transcriptionModel: configuration.model, vocabulary: configuration.vocabulary, cleanup: configuration.cleanup
+        )
+        do {
+            for part in source.audio {
+                let file = folder.appendingPathComponent(part.filename)
+                guard part.filename == file.lastPathComponent,
+                      ["wav", "m4a"].contains(file.pathExtension.lowercased()),
+                      try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+                      fileSize(at: file) > 0 else { throw RecordingStoreError.noAudio }
+                let destination = directory(for: copy.id).appendingPathComponent(part.filename)
+                try fileManager.copyItem(at: file, to: destination)
+                copy.chunks.append(RecordingChunk(
+                    id: UUID(), filename: part.filename, createdAt: part.createdAt,
+                    duration: part.durationSeconds, sizeBytes: fileSize(at: destination), inputDevice: part.inputDevice
+                ))
+            }
+            copy.inputDevice = source.inputDevice
+            copy.savedCaptureContinuous = source.savedCaptureContinuous
+            copy.requiresFreshTranscription = true
+            copy.status = .ready
+            try save(copy)
+            return copy.id
+        } catch {
+            try? deleteSession(copy.id)
+            throw error
+        }
+    }
+
     func beginChunk(in sessionID: UUID) throws -> URL {
         var session = try load(sessionID)
         let chunk = RecordingChunk(
@@ -543,7 +578,7 @@ final class RecordingStore {
         )
     }
 
-    /// What OpenAI Realtime heard while recording: the backup when the final transcript
+    /// The last live preview stays visible on the recording card if transcription
     /// fails or isn't sent. Kept through retries; empty text never replaces it.
     func saveLivePartialTranscript(_ text: String, sessionID: UUID) throws {
         guard normalized(text) != nil else { return }

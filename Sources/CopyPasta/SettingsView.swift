@@ -174,23 +174,41 @@ private struct RowDivider: View {
 
 // MARK: - API Keys
 
-/// Every key in one place: OpenRouter (Copy Tricks, dictation) and OpenAI (live
-/// transcription). Saved as you type.
+/// Each provider's key saves as you type.
 private struct APIKeysPane: View {
     private let store: SettingsStore
     @ObservedObject private var settings = AppSettings.shared
     @State private var openRouterKey: String
     @State private var openAIKey: String
+    @State private var geminiKey: String
     @State private var saveError: String?
 
     init(store: SettingsStore) {
         self.store = store
         _openRouterKey = State(initialValue: store.openRouterAPIKey)
         _openAIKey = State(initialValue: store.openAIAPIKey)
+        _geminiKey = State(initialValue: store.geminiAPIKey)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    SectionLabel(text: "Gemini")
+                    Link("Get a key in Google AI Studio ↗", destination: URL(string: "https://aistudio.google.com/apikey")!)
+                        .font(.system(size: 11.5))
+                        .fixedSize()
+                }
+                Card {
+                    SettingRow(title: "API key") {
+                        SecureField("Gemini API key", text: $geminiKey)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 220)
+                    }
+                }
+                footnote("Adding this key selects Gemini for dictation and retries unless you already chose a provider in Dictation.")
+            }
+
             VStack(alignment: .leading, spacing: 7) {
                 SectionLabel(text: "OpenRouter")
                 Card {
@@ -206,7 +224,7 @@ private struct APIKeysPane: View {
                             .frame(width: 220)
                     }
                 }
-                footnote("Needed for ⌘C C, ⌘C C C and dictation. The default Copy Tricks model goes to the fastest provider OpenRouter has for it, so results come back in well under a second.")
+                footnote("Copy Tricks and optional text cleanup use OpenRouter. With OpenAI selected, it also transcribes saved recordings.")
             }
 
             VStack(alignment: .leading, spacing: 7) {
@@ -218,13 +236,13 @@ private struct APIKeysPane: View {
                             .frame(width: 220)
                     }
                 }
-                footnote("Only for live transcription (Dictation), which streams your voice to OpenAI so the text appears while you speak. An OpenRouter key can't open that connection.")
+                footnote("Used for live dictation when you choose OpenAI.")
             }
 
             if let saveError {
                 Text(saveError).font(.system(size: 11.5)).foregroundStyle(.red)
             } else {
-                footnote("Your keys stay on this Mac, in files only you can read.")
+                footnote("CopyPasta stores your keys in private files on this Mac.")
             }
         }
         .onChange(of: openRouterKey) {
@@ -233,6 +251,10 @@ private struct APIKeysPane: View {
         }
         .onChange(of: openAIKey) {
             store.openAIAPIKey = openAIKey
+            saveError = store.credentialSaveError
+        }
+        .onChange(of: geminiKey) {
+            store.geminiAPIKey = geminiKey
             saveError = store.credentialSaveError
         }
     }
@@ -251,14 +273,18 @@ private struct DictationPane: View {
     @State private var autoPaste: Bool
     @State private var restoreClipboard: Bool
     @State private var realtimeEnabled: Bool
-    /// Read once: it's edited on the API Keys page, and switching pages rebuilds this one.
+    @State private var provider: DictationProvider
+    /// Switching back from API Keys rebuilds this pane.
     private let hasOpenAIKey: Bool
+    private let hasOpenRouterKey: Bool
+    private let hasGeminiKey: Bool
     @State private var delay: TranscriptionDelay
     @State private var transcriptionModel: String
     @State private var cleanupEnabled: Bool
     @State private var cleanupModel: String
     @State private var cleanupInstructions: String
     @State private var dictionaryText: String
+    @State private var dictionaryCount: Int
     @State private var dictionaryError: String?
     @State private var accessibilityGranted = Paster.isTrusted
     private let accessibilityPoll = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -268,18 +294,23 @@ private struct DictationPane: View {
         _autoPaste = State(initialValue: store.autoPaste)
         _restoreClipboard = State(initialValue: store.restoreClipboard)
         _realtimeEnabled = State(initialValue: store.realtimeTranscriptionEnabled)
-        hasOpenAIKey = !store.openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        _provider = State(initialValue: store.dictationProvider)
+        hasOpenAIKey = store.hasOpenAIAPIKey
+        hasOpenRouterKey = store.hasOpenRouterAPIKey
+        hasGeminiKey = store.hasGeminiAPIKey
         _delay = State(initialValue: store.transcriptionDelay)
         _transcriptionModel = State(initialValue: store.transcriptionModel)
         _cleanupEnabled = State(initialValue: store.cleanupEnabled)
         _cleanupModel = State(initialValue: store.cleanupModel)
         _cleanupInstructions = State(initialValue: store.cleanupInstructions)
-        _dictionaryText = State(initialValue: store.personalDictionary.joined(separator: "\n"))
+        let dictionary = store.personalDictionary
+        _dictionaryText = State(initialValue: dictionary.joined(separator: "\n"))
+        _dictionaryCount = State(initialValue: dictionary.count)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            Text("Press \(AppSettings.shared.shortcut(.dictation).glyphs) in any app to start dictating, and again to stop. CopyPasta transcribes what you said and pastes it where you were. Each recording is saved first, so if a transcription fails you can retry it from the panel's Recordings tab.")
+            Text("Press \(AppSettings.shared.shortcut(.dictation).glyphs) to start and again to finish. CopyPasta saves the audio on your Mac so you can replay it or retry from Recordings.")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -305,79 +336,14 @@ private struct DictationPane: View {
                         }
                     }
                 }
-                footnote("The transcript always goes on the clipboard. Pasting it for you needs Accessibility access; restoring puts back what you had copied before.")
+                footnote("Automatic paste needs Accessibility access. Restoring the clipboard puts back what you copied before dictating.")
             }
             .onReceive(accessibilityPoll) { _ in accessibilityGranted = Paster.isTrusted }
 
-            VStack(alignment: .leading, spacing: 7) {
-                SectionLabel(text: "Live Transcription")
-                Card {
-                    SettingRow(title: "Use GPT Live Transcribe") {
-                        Toggle("", isOn: $realtimeEnabled).labelsHidden().toggleStyle(.switch)
-                    }
-                    RowDivider()
-                    SettingRow(title: "Delay") {
-                        Picker("", selection: $delay) {
-                            ForEach(TranscriptionDelay.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .fixedSize()
-                    }
-                    RowDivider()
-                    SettingRow(title: "Status") {
-                        Label(realtimeStatus, systemImage: realtimeReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(realtimeReady ? Color.green : Color.orange)
-                    }
-                }
-                footnote("Streams your voice to OpenAI, so the text appears while you speak. It needs an OpenAI key (API Keys). A higher delay gives the model more audio before it shows text; the pause that ends a phrase stays at 500 ms.")
-            }
+            transcriptionSettings
 
-            VStack(alignment: .leading, spacing: 7) {
-                SectionLabel(text: "Transcription")
-                Card {
-                    SettingRow(title: "Saved-audio model") {
-                        TextField(OpenRouterService.transcriptionModel, text: $transcriptionModel)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 220)
-                    }
-                }
-                footnote("When live transcription is off or fails, and when you retry a recording, the saved audio is transcribed with this model, through OpenRouter (its key is in API Keys). It must be a speech-to-text model, not a chat model such as Gemini.")
-            }
-
-            VStack(alignment: .leading, spacing: 7) {
-                SectionLabel(text: "Text Cleanup")
-                Card {
-                    SettingRow(title: "Clean up the transcript after Stop") {
-                        Toggle("", isOn: $cleanupEnabled).labelsHidden().toggleStyle(.switch)
-                    }
-                    if cleanupEnabled {
-                        RowDivider()
-                        SettingRow(title: "Model") {
-                            TextField(OpenRouterService.defaultCleanupModel, text: $cleanupModel)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 220)
-                        }
-                    }
-                }
-                footnote(cleanupNote)
-                if cleanupEnabled {
-                    HStack {
-                        Text("Editing instructions").font(.system(size: 13, weight: .semibold))
-                        Spacer()
-                        Button("Restore Default") { cleanupInstructions = OpenRouterService.defaultCleanupInstruction }
-                            .disabled(cleanupInstructions == OpenRouterService.defaultCleanupInstruction)
-                    }
-                    .padding(.top, 4)
-                    Card {
-                        TextEditor(text: $cleanupInstructions)
-                            .font(.system(size: 12))
-                            .scrollContentBackground(.hidden)
-                            .padding(8)
-                            .frame(height: 220)
-                    }
-                    footnote("This is the whole prompt the cleanup model gets. Turn cleanup off to paste the transcription as it is.")
-                }
+            if !realtimeEnabled {
+                cleanupSettings
             }
 
             VStack(alignment: .leading, spacing: 7) {
@@ -396,7 +362,16 @@ private struct DictationPane: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityLabel("Dictionary error: " + dictionaryError)
                 } else {
-                    footnote("One word or phrase per line: names, products, technical terms. They help the transcription spell them right. Blank lines and duplicates are ignored; the first spelling wins.")
+                    footnote("Add one name or phrase per line. CopyPasta sends these spelling hints with live dictation and saved recordings. The first spelling wins for duplicates.")
+                    if provider == .gemini {
+                        let limit = GeminiTranscription.vocabularyLimit
+                        if dictionaryCount > limit {
+                            Text("Shorten the dictionary to \(limit.formatted()) terms before using Gemini.")
+                                .font(.system(size: 11.5)).foregroundStyle(.orange)
+                        } else {
+                            footnote("Gemini accepts up to \(limit.formatted()) terms.")
+                        }
+                    }
                 }
             }
 
@@ -408,6 +383,7 @@ private struct DictationPane: View {
         }
         .onChange(of: autoPaste) { store.autoPaste = autoPaste }
         .onChange(of: restoreClipboard) { store.restoreClipboard = restoreClipboard }
+        .onChange(of: provider) { store.dictationProvider = provider }
         .onChange(of: realtimeEnabled) { store.realtimeTranscriptionEnabled = realtimeEnabled }
         .onChange(of: delay) { store.transcriptionDelay = delay }
         .onChange(of: transcriptionModel) { store.transcriptionModel = transcriptionModel }
@@ -419,6 +395,7 @@ private struct DictationPane: View {
                 // Pasted CRLF line endings would otherwise fail validation.
                 let lines = dictionaryText.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
                 try store.setPersonalDictionary(lines)
+                dictionaryCount = store.personalDictionary.count
                 dictionaryError = nil
             } catch {
                 dictionaryError = error.localizedDescription
@@ -426,15 +403,129 @@ private struct DictationPane: View {
         }
     }
 
-    private var realtimeReady: Bool { realtimeEnabled && hasOpenAIKey }
+    private var transcriptionSettings: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            SectionLabel(text: "Transcription")
+            Card {
+                SettingRow(title: "Provider") {
+                    Picker("Provider", selection: $provider) {
+                        ForEach(DictationProvider.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+                RowDivider()
+                SettingRow(title: "Live transcription") {
+                    Toggle("Live transcription", isOn: $realtimeEnabled).labelsHidden().toggleStyle(.switch)
+                }
+                if realtimeEnabled {
+                    RowDivider()
+                    SettingRow(title: "Live model") {
+                        Text(provider.liveModel).foregroundStyle(.secondary)
+                    }
+                    if provider == .openAI {
+                        RowDivider()
+                        SettingRow(title: "Delay") {
+                            Picker("Delay", selection: $delay) {
+                                ForEach(TranscriptionDelay.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .fixedSize()
+                        }
+                    }
+                }
+                RowDivider()
+                SettingRow(title: realtimeEnabled ? "Retry model" : "Saved-audio model") {
+                    if provider == .openAI {
+                        TextField(provider.defaultFileModel, text: $transcriptionModel)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 220)
+                    } else {
+                        Text(provider.defaultFileModel).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let warning = missingKeyWarning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if realtimeEnabled {
+                footnote("CopyPasta sends microphone audio to \(provider.title) as you speak. When you finish, it \(autoPaste ? "pastes" : "copies") the completed live text. If that fails, choose Retry to send the saved recording.")
+                if provider == .gemini {
+                    footnote("Gemini Live runs for up to 10 minutes. Longer recordings stay on your Mac for Retry.")
+                }
+                if provider == .openAI {
+                    footnote("Higher delay gives the live model more context. Retry uses a speech-to-text model through OpenRouter.")
+                }
+            } else {
+                footnote("When you finish or retry, CopyPasta sends the saved recording to \(provider == .openAI ? "OpenRouter" : provider.title) for transcription.")
+            }
+        }
+    }
 
-    private var realtimeStatus: String {
-        guard realtimeEnabled else { return "Off: the saved audio is transcribed after Stop" }
-        return realtimeReady ? "Ready" : "Add an OpenAI key in API Keys"
+    private var missingKeyWarning: String? {
+        switch provider {
+        case .gemini:
+            return hasGeminiKey ? nil : "Add a Gemini key in API Keys for dictation and Retry."
+        case .openAI:
+            if realtimeEnabled && !hasOpenAIKey {
+                return hasOpenRouterKey
+                    ? "Add an OpenAI key in API Keys or turn off live transcription to use OpenRouter."
+                    : "Add an OpenAI key for live dictation and an OpenRouter key for Retry in API Keys."
+            }
+            guard !hasOpenRouterKey else { return nil }
+            return realtimeEnabled
+                ? "Add an OpenRouter key in API Keys to use Retry."
+                : "Add an OpenRouter key in API Keys for saved recordings."
+        }
+    }
+
+    private var cleanupSettings: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            SectionLabel(text: "Text Cleanup")
+            Card {
+                SettingRow(title: "Clean up the file transcript") {
+                    Toggle("", isOn: $cleanupEnabled).labelsHidden().toggleStyle(.switch)
+                }
+                if cleanupEnabled {
+                    RowDivider()
+                    SettingRow(title: "Model") {
+                        TextField(OpenRouterService.defaultCleanupModel, text: $cleanupModel)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 220)
+                    }
+                }
+            }
+            footnote(cleanupNote)
+            if cleanupEnabled && !hasOpenRouterKey {
+                Text("Add an OpenRouter key in API Keys to use text cleanup.")
+                    .font(.system(size: 11.5)).foregroundStyle(.orange)
+            }
+            if cleanupEnabled {
+                HStack {
+                    Text("Editing instructions").font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Button("Restore Default") { cleanupInstructions = OpenRouterService.defaultCleanupInstruction }
+                        .disabled(cleanupInstructions == OpenRouterService.defaultCleanupInstruction)
+                }
+                .padding(.top, 4)
+                Card {
+                    TextEditor(text: $cleanupInstructions)
+                        .font(.system(size: 12))
+                        .scrollContentBackground(.hidden)
+                        .padding(8)
+                        .frame(height: 220)
+                }
+                footnote("This is the whole prompt the cleanup model gets. Turn cleanup off to paste the transcription as it is.")
+            }
+        }
     }
 
     private var cleanupNote: String {
-        var note = "After transcription, a language model edits the text: it removes filler words and fixes punctuation, following the instructions below. It adds a short wait after Stop; your audio isn't sent to it."
+        var note = "When enabled, CopyPasta sends the transcript to an editor through OpenRouter. The editor follows your instructions and receives only text."
         let model = cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanupEnabled, model.isEmpty || model == OpenRouterService.defaultCleanupModel {
             note += " The default model goes to the fastest provider OpenRouter has for it, with thinking off. If it's unavailable, your draft is kept so you can retry."
@@ -479,8 +570,10 @@ extension SettingsView {
         let store = SettingsStore(
             defaults: defaults,
             credentials: SharedAPIKey(store: CredentialStore(service: suite, account: "openrouter", localDirectory: keys)),
-            openAICredentials: SharedAPIKey(store: CredentialStore(service: suite, account: "openai", localDirectory: keys)))
+            openAICredentials: SharedAPIKey(store: CredentialStore(service: suite, account: "openai", localDirectory: keys)),
+            geminiCredentials: SharedAPIKey(store: CredentialStore(service: suite, account: "gemini", localDirectory: keys)))
         store.openRouterAPIKey = "sk-or-v1-0000000000000000"
+        store.geminiAPIKey = "sample-gemini-key"
         store.cleanupEnabled = true
         store.transcriptionDelay = .minimal
         try? store.setPersonalDictionary(["Claude Code", "Conductor", "tryblend.ai", "Vercel"])

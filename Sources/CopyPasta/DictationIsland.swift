@@ -23,6 +23,7 @@ struct DictationIslandState: Equatable {
     var processingMessage: String?
     var errorMessage: String?
     var showsRecoveryActions = false
+    var supportsScreenContext = true
     var screenshot: NSImage?
     var screenshotSource: String?
     var isCapturingScreenshot = false
@@ -32,6 +33,7 @@ struct DictationIslandState: Equatable {
     static func == (a: Self, b: Self) -> Bool {
         a.phase == b.phase && a.elapsed == b.elapsed && a.levels == b.levels && a.transcript == b.transcript
             && a.note == b.note && a.processingMessage == b.processingMessage && a.errorMessage == b.errorMessage
+            && a.supportsScreenContext == b.supportsScreenContext
             && a.showsRecoveryActions == b.showsRecoveryActions && (a.screenshot === b.screenshot)
             && a.screenshotSource == b.screenshotSource && a.isCapturingScreenshot == b.isCapturingScreenshot
             && a.targetIcon === b.targetIcon
@@ -164,14 +166,14 @@ struct DictationIslandView: View {
     private var width: CGFloat {
         switch state.phase {
         case .recording: return 470
-        case .transcribing: return 340
+        case .transcribing, .ready: return showsTranscript ? 470 : 340
         case .failed: return 470
-        case .ready: return 340
         }
     }
 
     private var showsTranscript: Bool {
-        state.phase == .recording && !state.transcript.isEmpty
+        // Keep the completed words visible while the Island fades out after delivery.
+        state.phase != .failed && !state.transcript.isEmpty
     }
 
     // MARK: Top row
@@ -188,11 +190,11 @@ struct DictationIslandView: View {
                 Spacer(minLength: 8)
                 Levels(levels: Array(state.levels.suffix(26)), color: Self.levelOrange)
                 hideButton
-                screenshotControl
+                if state.supportsScreenContext { screenshotControl }
                 if let icon = state.targetIcon {
                     Image(nsImage: icon).resizable().interpolation(.high).frame(width: 22, height: 22)
                 }
-                RoundButton(symbol: "stop.fill", help: "Stop without transcribing (kept in Recordings). \(AppSettings.shared.shortcut(.dictation).glyphs) finishes and pastes.", tint: Self.recRed, action: actions.stop)
+                RoundButton(symbol: "stop.fill", help: "Stop and keep in Recordings without pasting. \(AppSettings.shared.shortcut(.dictation).glyphs) finishes and pastes.", tint: Self.recRed, action: actions.stop)
             case .transcribing:
                 Spinner(size: 14)
                 Text(state.processingMessage ?? "Transcribing…").font(.system(size: 13, weight: .semibold)).lineLimit(1)

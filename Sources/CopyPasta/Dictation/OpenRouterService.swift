@@ -2,19 +2,13 @@ import Foundation
 
 enum OpenRouterServiceError: LocalizedError {
     case missingAPIKey
-    case noSpeechDetected
-    case emptyTranscript
     case requestFailed(String)
     case invalidResponse
 
     var errorDescription: String? {
         switch self {
         case .missingAPIKey:
-            return "Add your OpenRouter API key in Settings before recording."
-        case .noSpeechDetected:
-            return "No speech was detected. Ready to record again."
-        case .emptyTranscript:
-            return "The transcription service returned no text. The recording was kept so you can retry it or move it to Trash."
+            return "Add your OpenRouter API key in Settings."
         case .requestFailed(let message):
             return "OpenRouter request failed: \(message)"
         case .invalidResponse:
@@ -81,12 +75,21 @@ actor OpenRouterService: DictationTransport, RecordingTranscriptionService, Tran
         apiKey: String,
         model: String = OpenRouterService.transcriptionModel,
         transcriptionContext: String? = nil,
+        vocabulary: [String] = [],
         audio: RecordedAudio
     ) async throws -> String {
-        try await performTranscription(
+        // Keep the existing prompt for custom routes. Only send structured keyterms
+        // to models that accept them, as OpenRouter rejects unsupported parameters.
+        var context = transcriptionContext ?? ""
+        let structured = model == Self.transcriptionModel && vocabulary.count <= 1_000
+        if !structured, !vocabulary.isEmpty {
+            context += "\n\nPersonal vocabulary:\n" + vocabulary.joined(separator: ", ")
+        }
+        return try await performTranscription(
             apiKey: apiKey,
             model: model,
-            transcriptionContext: transcriptionContext,
+            transcriptionContext: context,
+            keyterms: structured ? vocabulary : [],
             audio: audio
         ).text
     }
@@ -115,6 +118,7 @@ actor OpenRouterService: DictationTransport, RecordingTranscriptionService, Tran
         apiKey: String,
         model: String,
         transcriptionContext: String? = nil,
+        keyterms: [String] = [],
         audio: RecordedAudio
     ) async throws -> OpenRouterTextResponse {
         let apiKey = try validatedAPIKey(apiKey)
@@ -137,6 +141,7 @@ actor OpenRouterService: DictationTransport, RecordingTranscriptionService, Tran
             ],
             "temperature": 0
         ]
+        if !keyterms.isEmpty { payload["keyterms"] = keyterms }
         let context = transcriptionContext?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !context.isEmpty {
@@ -163,7 +168,7 @@ actor OpenRouterService: DictationTransport, RecordingTranscriptionService, Tran
 
         let transcript = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !transcript.isEmpty else {
-            throw OpenRouterServiceError.emptyTranscript
+            throw RecordingProcessingError.emptyTranscript
         }
 
         return OpenRouterTextResponse(
@@ -289,7 +294,7 @@ actor OpenRouterService: DictationTransport, RecordingTranscriptionService, Tran
 
         let text = extractText(from: content).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
-            throw OpenRouterServiceError.emptyTranscript
+            throw RecordingProcessingError.emptyTranscript
         }
 
         return OpenRouterTextResponse(

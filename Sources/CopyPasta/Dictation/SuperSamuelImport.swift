@@ -426,7 +426,8 @@ enum SuperSamuelImport {
         let keys = root.appendingPathComponent("keys")
         let settings = SettingsStore(defaults: defaults,
                                      credentials: SharedAPIKey(store: CredentialStore(service: suite, localDirectory: keys)),
-                                     openAICredentials: SharedAPIKey(store: CredentialStore(service: suite, account: "openai", localDirectory: keys)))
+                                     openAICredentials: SharedAPIKey(store: CredentialStore(service: suite, account: "openai", localDirectory: keys)),
+                                     geminiCredentials: SharedAPIKey(store: CredentialStore(service: suite, account: "gemini", localDirectory: keys)))
         assert(settings.transcriptionDelay == .minimal && settings.cleanupEnabled)
         assert(settings.personalDictionary == ["Claude Code", "tryblend"])
         assert(settings.cleanupModel == "openai/gpt-oss-120b:nitro")

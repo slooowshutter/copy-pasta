@@ -92,6 +92,7 @@ final class DictationControllerTests: XCTestCase {
             fixture.tearDown()
         }
         let settings = fixture.makeStore()
+        settings.dictationProvider = .openAI
         settings.openRouterAPIKey = "" // fails before anything is sent
         let store = RecordingStore(rootDirectory: root)
         let failed = try store.createSession()

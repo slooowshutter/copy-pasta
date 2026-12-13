@@ -13,11 +13,13 @@ final class CredentialStoreTests: XCTestCase {
         let settings = fixture.makeStore()
         settings.openRouterAPIKey = "  router-example \n"
         settings.openAIAPIKey = "openai-example"
+        settings.geminiAPIKey = "gemini-example"
         XCTAssertNil(settings.credentialSaveError)
 
         let reloaded = fixture.makeStore()
         XCTAssertEqual(reloaded.openRouterAPIKey, "router-example")
         XCTAssertEqual(reloaded.openAIAPIKey, "openai-example")
+        XCTAssertEqual(reloaded.geminiAPIKey, "gemini-example")
         reloaded.openRouterAPIKey = "updated-example"
         XCTAssertEqual(fixture.makeStore().openRouterAPIKey, "updated-example")
         reloaded.openRouterAPIKey = ""
@@ -28,7 +30,7 @@ final class CredentialStoreTests: XCTestCase {
         let permissions = try manager.attributesOfItem(atPath: fixture.keys.path)[.posixPermissions] as? NSNumber
         XCTAssertEqual(permissions?.intValue, 0o700)
         let files = try manager.contentsOfDirectory(at: fixture.keys, includingPropertiesForKeys: nil)
-        XCTAssertEqual(files.count, 2)
+        XCTAssertEqual(files.count, 3)
         for file in files {
             let attributes = try manager.attributesOfItem(atPath: file.path)
             XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
@@ -44,6 +46,9 @@ final class CredentialStoreTests: XCTestCase {
         settings.openAIAPIKey = "new-example"
         XCTAssertEqual(settings.credentialSaveError?.hasPrefix("Could not save OpenAI API key"), true)
         XCTAssertEqual(settings.openAIAPIKey, "")
+        settings.geminiAPIKey = "google-example"
+        XCTAssertEqual(settings.credentialSaveError?.hasPrefix("Could not save Gemini API key"), true)
+        XCTAssertFalse(settings.hasGeminiAPIKey)
     }
 
     /// Copy Tricks (AppSettings.openRouterKey) and dictation read and write one key.
@@ -70,10 +75,11 @@ final class CredentialStoreTests: XCTestCase {
         let shared = SharedAPIKey(
             store: CredentialStore(service: fixture.suite, account: "openai-api-key", localDirectory: fixture.keys),
             superSamuel: old)
-        let settings = SettingsStore(defaults: fixture.defaults, credentials: fixture.openRouter, openAICredentials: shared)
+        let settings = SettingsStore(defaults: fixture.defaults, credentials: fixture.openRouter,
+                                     openAICredentials: shared, geminiCredentials: fixture.gemini)
 
         XCTAssertEqual(settings.openAIAPIKey, "sk-from-supersamuel")
-        XCTAssertEqual(settings.realtimeTranscriptionAvailability, .available)
+        XCTAssertTrue(settings.hasOpenAIAPIKey)
         settings.openAIAPIKey = ""
         XCTAssertEqual(settings.openAIAPIKey, "")
         XCTAssertEqual(old.readAPIKey(useLocalStorage: true), "sk-from-supersamuel")
