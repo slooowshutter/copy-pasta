@@ -184,7 +184,9 @@ The app icon is `Resources/AppIcon.svg`; `scripts/make_icon.sh` renders it into 
 
 ## Releasing
 
-Push a version tag on `main`:
+Every push to `main` is released: the next patch version (`v0.1.3` after `v0.1.2`), with the commit subjects since the last release as its notes (`feat: card titles (#18)` → "Card titles"; `chore`, `ci`, `docs`, `test`, `build`, `refactor` and `style` commits are left out). Pushes that only touch Markdown or `.github/` don't release.
+
+For another version, or hand-written notes, push a version tag on a commit on `main` instead:
 
 ```bash
 git tag -a v0.2.0 -m "What's new in 0.2.0…"   # the message becomes the release notes

@@ -1,5 +1,8 @@
-# Release CopyPasta: push a tag like v1.2.0 on a commit on main.
-#   git tag -a v1.2.0 -m "What's new…" && git push origin v1.2.0
+# Release CopyPasta on every push to main: the next patch version (v1.2.3 after v1.2.2) is tagged
+# with the user-facing commit subjects since the last release as its notes, then released. Pushes
+# that only change Markdown or .github/ don't release (no app change).
+# For another version or hand-written notes, push a tag on a commit on main instead:
+#   git tag -a v1.3.0 -m "What's new…" && git push origin v1.3.0
 # Tests, builds a universal app, signs it with Developer ID, notarizes and staples it, makes the
 # DMG and the Sparkle appcast (scripts/release.sh), publishes the GitHub release with both, then
 # bumps the Homebrew cask in slooowshutter/homebrew-tap. An annotated tag's message becomes the
@@ -20,21 +23,60 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+    paths-ignore: ["**.md", ".github/**"] # branch pushes only: tags always release
 
 permissions:
-  contents: write # create the release
+  contents: write # push the tag, create the release
 
-concurrency:
+concurrency: # one run at a time, so two pushes never pick the same version
   group: release
   cancel-in-progress: false
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Pick the version
+        id: tag
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git fetch --force --tags origin
+          if [ -n "$(git tag --points-at HEAD 'v*')" ]; then
+            echo "::notice::$(git tag --points-at HEAD 'v*' | head -1) is already on this commit: nothing to release"; exit 0
+          fi
+          LAST="$(git tag -l 'v*' --sort=-v:refname | grep -Em1 '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+          IFS=. read -r MAJOR MINOR PATCH <<< "${LAST:-v0.0.0}"
+          TAG="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          # Notes: what users notice, from the commit subjects. "feat(x): card titles (#18)" → "- Card titles".
+          SKIP='^((build|chore|ci|docs|refactor|style|test)(\(.*\))?|[a-z]+\((build|ci|release)\))!?:'
+          git log --no-merges --format=%s "${LAST:+$LAST..}HEAD" | while IFS= read -r SUBJECT; do
+            [[ "$SUBJECT" =~ $SKIP ]] && continue
+            SUBJECT="$(sed -E 's/^[a-z]+(\([^)]*\))?!?: //; s/ \(#[0-9]+\)$//' <<< "$SUBJECT")"
+            echo "- ${SUBJECT^}"
+          done > notes.md
+          [ -s notes.md ] || echo "Small fixes and improvements." > notes.md
+          cat notes.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -F notes.md
+          git push origin "$TAG" # with the workflow's token, so it doesn't start another run
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
   release:
+    needs: version
+    if: needs.version.outputs.tag != ''
     runs-on: macos-26
     timeout-minutes: 60
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -124,7 +166,7 @@ jobs:
           gh release edit "$TAG" --draft=false "${KIND[@]}"
 
       - name: Update the Homebrew cask
-        if: ${{ !contains(github.ref_name, '-') }}
+        if: ${{ !contains(needs.version.outputs.tag, '-') }}
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ steps.release.outputs.version }}
