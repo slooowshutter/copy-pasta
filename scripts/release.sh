@@ -4,7 +4,7 @@
 #                   Developer ID and notarized, the app and the disk image both stapled
 #   appcast.xml     the Sparkle feed for it: version, download URL and EdDSA signature
 #   release-notes.md  (if RELEASE_NOTES is set) the notes the update alert shows
-# The release workflow (.github/workflows/release.yml) runs this on a pushed vX.Y.Z tag and
+# The release workflow (.github/workflows/release.yml) runs this on every push to main and
 # uploads both to the GitHub release; it runs locally too. README › Releasing has the setup.
 #
 # Without a Developer ID certificate it still makes the DMG and appcast, ad-hoc signed and NOT

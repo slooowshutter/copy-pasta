@@ -184,16 +184,13 @@ The app icon is `Resources/AppIcon.svg`; `scripts/make_icon.sh` renders it into 
 
 ## Releasing
 
-Push a version tag on `main`:
+Every push to `main` publishes an update: merge a PR and installed copies pick it up within a day.
 
-```bash
-git tag -a v0.2.0 -m "What's new in 0.2.0…"   # the message becomes the release notes
-git push origin v0.2.0
-```
+The [Release workflow](.github/workflows/release.yml) picks the next version (the last release's `X.Y.Z+1`), runs the tests, builds the app for Apple silicon and Intel, signs it with Developer ID, notarizes it, packs it in a notarized `CopyPasta.dmg`, writes the Sparkle feed (`appcast.xml`), publishes the GitHub release `vX.Y.Z` with both, and updates the Homebrew cask. The release notes, on GitHub and in the update alert, are the `feat:`, `fix:` and `perf:` PR titles since the last release, so write those for users. A push that changes nothing in the app (only docs, tests, CI or `dictation/`) publishes nothing. The build number, which updates compare, is the commit count on `main`.
 
-The [Release workflow](.github/workflows/release.yml) runs the tests, builds the app for Apple silicon and Intel, signs it with Developer ID, notarizes it, packs it in a notarized `CopyPasta.dmg`, writes the Sparkle feed (`appcast.xml`), publishes the GitHub release with both, and updates the Homebrew cask. Installed copies pick the update up within a day. The version comes from the tag; the build number, which updates compare, is the commit count, hence releasing from `main`. A tag like `v0.3.0-beta.1` makes a pre-release that updates and Homebrew ignore.
+For a minor or major version, set `CFBundleShortVersionString` in `Info.plist` to it (say `0.2.0`) in the PR: the merge releases that version, and later pushes `0.2.1`, `0.2.2`…
 
-The app reads its feed from `…/releases/latest/download/appcast.xml`, which GitHub always serves from the newest release: no server to run. The workflow publishes a release only once both files are on it.
+The app reads its feed from `…/releases/latest/download/appcast.xml`, which GitHub always serves from the newest release: no server to run. The workflow publishes a release only once both files are on it. If a run fails (an Apple silicon runner sometimes never starts), re-run it from the Actions tab or with `gh run rerun`; the next push releases its changes anyway.
 
 `scripts/release.sh` does the same build locally, into `dist/` (`--help` lists its settings). Without a Developer ID certificate it makes an ad-hoc signed, un-notarized DMG, for testing only.
 
@@ -221,4 +218,4 @@ The app reads its feed from `…/releases/latest/download/appcast.xml`, which Gi
    ```
    Then delete the exported files (`DeveloperID.p12`, `sparkle_private_key`); keep the `.p8` somewhere safe.
 
-To release from this Mac instead: `xcrun notarytool store-credentials copypasta --key AuthKey_<KEYID>.p8 --key-id <KEYID> --issuer <issuer ID>` once, then `NOTARY_KEYCHAIN_PROFILE=copypasta scripts/release.sh` on a tagged commit, and upload `dist/CopyPasta.dmg` and `dist/appcast.xml` to the release.
+To build a release on this Mac (to debug the pipeline, not to publish: `main` does that): `xcrun notarytool store-credentials copypasta --key AuthKey_<KEYID>.p8 --key-id <KEYID> --issuer <issuer ID>` once, then `NOTARY_KEYCHAIN_PROFILE=copypasta scripts/release.sh`.

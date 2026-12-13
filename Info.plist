@@ -12,7 +12,9 @@
     <string>CopyPasta</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
-    <!-- Fallbacks: build.sh stamps the release tag's version and the commit count. -->
+    <!-- build.sh stamps the latest release tag's version and the commit count. The version is
+         also the floor for the next release: set it above the latest release (0.2.0) and the
+         next push to main releases it (.github/workflows/release.yml). -->
     <key>CFBundleShortVersionString</key>
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
