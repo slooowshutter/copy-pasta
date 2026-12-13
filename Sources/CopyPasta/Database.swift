@@ -24,6 +24,8 @@ struct ClipItem: Identifiable, Equatable {
     let charCount: Int
     let pixelW: Int
     let pixelH: Int
+    /// Its name (⌘T), shown in the header instead of the kind; nil = none.
+    var title: String? = nil
 
     static func == (lhs: ClipItem, rhs: ClipItem) -> Bool { lhs.id == rhs.id }
 }
@@ -49,6 +51,7 @@ struct Capture {
     var charCount: Int = 0
     var pixelW: Int = 0
     var pixelH: Int = 0
+    var title: String?
 }
 
 /// ponytail: single-connection SQLite on the main thread. Fine for a clipboard
@@ -104,6 +107,7 @@ final class DB {
         """)
         // Migration from v0.1 schema; errors (column already exists) are ignored.
         exec("ALTER TABLE items ADD COLUMN board_id INTEGER")
+        exec("ALTER TABLE items ADD COLUMN title TEXT")
         // Repair board items whose ":b<board>" hash suffix an earlier text edit dropped
         // (see updateText). OR IGNORE: if the repaired hash already exists, leave the row.
         exec("UPDATE OR IGNORE items SET content_hash = content_hash || ':b' || board_id WHERE board_id IS NOT NULL AND instr(content_hash, ':b') = 0")
@@ -125,7 +129,7 @@ final class DB {
         }, nil, nil, nil)
     }
 
-    /// Search: a trigram index of the text and the source app's name, so any part of a word
+    /// Search: a trigram index of the text, the title and the source app's name, so any part of a word
     /// is found without reading every item (that took 70-90 ms per keystroke with 5,000).
     /// SQLite keeps it up to date through triggers; built from the items the first time.
     /// Case-insensitive, like the search it replaces; queries under 3 characters scan.
@@ -133,23 +137,27 @@ final class DB {
 
     private func createSearchIndex() {
         var stmt: OpaquePointer?
-        sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master WHERE name = 'items_fts'", -1, &stmt, nil)
-        let existed = sqlite3_step(stmt) == SQLITE_ROW
+        sqlite3_prepare_v2(db, "SELECT sql FROM sqlite_master WHERE name = 'items_fts'", -1, &stmt, nil)
+        let existing = sqlite3_step(stmt) == SQLITE_ROW ? columnText(stmt, 0) : nil
         sqlite3_finalize(stmt)
+        let existed = existing?.contains("title") == true
+        if existing != nil, !existed {   // from before titles: built again with them
+            exec("DROP TRIGGER IF EXISTS items_fts_insert; DROP TRIGGER IF EXISTS items_fts_delete; DROP TRIGGER IF EXISTS items_fts_update; DROP TABLE items_fts")
+        }
         let sql = """
         CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-            plain_text, source_app_name, content='items', content_rowid='id', tokenize='trigram');
+            plain_text, source_app_name, title, content='items', content_rowid='id', tokenize='trigram');
         CREATE TRIGGER IF NOT EXISTS items_fts_insert AFTER INSERT ON items BEGIN
-            INSERT INTO items_fts(rowid, plain_text, source_app_name) VALUES (new.id, new.plain_text, new.source_app_name);
+            INSERT INTO items_fts(rowid, plain_text, source_app_name, title) VALUES (new.id, new.plain_text, new.source_app_name, new.title);
         END;
         CREATE TRIGGER IF NOT EXISTS items_fts_delete AFTER DELETE ON items BEGIN
-            INSERT INTO items_fts(items_fts, rowid, plain_text, source_app_name)
-            VALUES ('delete', old.id, old.plain_text, old.source_app_name);
+            INSERT INTO items_fts(items_fts, rowid, plain_text, source_app_name, title)
+            VALUES ('delete', old.id, old.plain_text, old.source_app_name, old.title);
         END;
-        CREATE TRIGGER IF NOT EXISTS items_fts_update AFTER UPDATE OF plain_text, source_app_name ON items BEGIN
-            INSERT INTO items_fts(items_fts, rowid, plain_text, source_app_name)
-            VALUES ('delete', old.id, old.plain_text, old.source_app_name);
-            INSERT INTO items_fts(rowid, plain_text, source_app_name) VALUES (new.id, new.plain_text, new.source_app_name);
+        CREATE TRIGGER IF NOT EXISTS items_fts_update AFTER UPDATE OF plain_text, source_app_name, title ON items BEGIN
+            INSERT INTO items_fts(items_fts, rowid, plain_text, source_app_name, title)
+            VALUES ('delete', old.id, old.plain_text, old.source_app_name, old.title);
+            INSERT INTO items_fts(rowid, plain_text, source_app_name, title) VALUES (new.id, new.plain_text, new.source_app_name, new.title);
         END;
         """
         guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
@@ -197,10 +205,11 @@ final class DB {
     func upsert(_ c: Capture, boardID: Int64? = nil, at date: Date = Date()) {
         let sql = """
         INSERT INTO items (created_at, kind, plain_text, rtf, html, image_path, thumb, file_paths,
-                           source_bundle_id, source_app_name, content_hash, char_count, pixel_w, pixel_h, board_id)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                           source_bundle_id, source_app_name, content_hash, char_count, pixel_w, pixel_h, board_id, title)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(content_hash) DO UPDATE SET
             created_at = MAX(created_at, excluded.created_at),
+            title = COALESCE(title, excluded.title),
             source_bundle_id = CASE WHEN excluded.created_at >= created_at THEN excluded.source_bundle_id ELSE source_bundle_id END,
             source_app_name = CASE WHEN excluded.created_at >= created_at THEN excluded.source_app_name ELSE source_app_name END
         """   // (a copy now is always the newest; an older one, from PasteImport, mustn't move an item back)
@@ -222,6 +231,18 @@ final class DB {
         sqlite3_bind_int64(stmt, 13, Int64(c.pixelW))
         sqlite3_bind_int64(stmt, 14, Int64(c.pixelH))
         if let boardID { sqlite3_bind_int64(stmt, 15, boardID) } else { sqlite3_bind_null(stmt, 15) }
+        bind(stmt, 16, c.title)
+        sqlite3_step(stmt)
+    }
+
+    /// ⌘T: one title for every given item; nil takes it off.
+    func setTitle(_ title: String?, for ids: [Int64]) {
+        guard !ids.isEmpty else { return }
+        var stmt: OpaquePointer?
+        let sql = "UPDATE items SET title = ? WHERE id IN (\(ids.map(String.init).joined(separator: ",")))"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, 1, title)
         sqlite3_step(stmt)
     }
 
@@ -264,11 +285,11 @@ final class DB {
         if indexed {
             conditions.append("id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)")
         } else if !query.isEmpty {
-            conditions.append("(copypasta_contains(plain_text, ?) OR copypasta_contains(source_app_name, ?))")
+            conditions.append("(copypasta_contains(plain_text, ?) OR copypasta_contains(source_app_name, ?) OR copypasta_contains(title, ?))")
         }
         let sql = """
         SELECT id, created_at, kind, plain_text, rtf, html, image_path, thumb, file_paths,
-               source_bundle_id, source_app_name, content_hash, char_count, pixel_w, pixel_h
+               source_bundle_id, source_app_name, content_hash, char_count, pixel_w, pixel_h, title
         FROM items WHERE \(conditions.joined(separator: " AND "))
         ORDER BY created_at DESC LIMIT ? OFFSET ?
         """
@@ -284,9 +305,8 @@ final class DB {
             bind(stmt, idx, Self.searchPhrase(query))
             idx += 1
         } else if !query.isEmpty {
-            bind(stmt, idx, query)
-            bind(stmt, idx + 1, query)
-            idx += 2
+            for i in 0..<3 { bind(stmt, idx + Int32(i), query) }
+            idx += 3
         }
         sqlite3_bind_int64(stmt, idx, Int64(limit))
         sqlite3_bind_int64(stmt, idx + 1, Int64(offset))
@@ -307,7 +327,8 @@ final class DB {
                 contentHash: columnText(stmt, 11) ?? "",
                 charCount: Int(sqlite3_column_int64(stmt, 12)),
                 pixelW: Int(sqlite3_column_int64(stmt, 13)),
-                pixelH: Int(sqlite3_column_int64(stmt, 14))
+                pixelH: Int(sqlite3_column_int64(stmt, 14)),
+                title: columnText(stmt, 15)
             ))
         }
         return items
@@ -504,7 +525,8 @@ final class DB {
             contentHash: hash,
             charCount: item.charCount,
             pixelW: item.pixelW,
-            pixelH: item.pixelH
+            pixelH: item.pixelH,
+            title: item.title
         )
     }
 

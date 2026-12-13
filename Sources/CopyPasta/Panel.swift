@@ -17,6 +17,11 @@ final class DrawerState: ObservableObject {
     @Published var editingItem: ClipItem?     // non-nil while the text editor is open
     @Published var editText = ""
     @Published var renamingBoardID: Int64?    // board chip showing its inline name field
+    /// ⌘T: the card whose header shows the title field (nil when not naming), the cards
+    /// getting that title (the selection), and the title as typed.
+    @Published var titleFieldID: Int64?
+    @Published var titlingIDs: Set<Int64> = []
+    @Published var titleDraft = ""
     /// The Recordings tab is open (then the cards are `recordings`, not `items`).
     @Published var showingRecordings = false
     @Published var recordings: [RecordingCard] = []
@@ -208,6 +213,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         state.searchOpen = false
         state.editingItem = nil
         state.renamingBoardID = nil
+        state.titleFieldID = nil
         state.reload()
         refreshRecordings()
         state.shownTick += 1
@@ -242,6 +248,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         removeKeyMonitor()
         state.editingItem = nil     // discard any in-progress edit
         state.renamingBoardID = nil // …or board rename
+        state.titleFieldID = nil    // …or card title
         afterHide = { [weak self] in
             self?.panel.orderOut(nil)
             completion?()
@@ -330,7 +337,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// Arrows/enter/esc drive the cards; typing goes to search (opening it if needed);
     /// everything else falls through.
     private func handleKey(_ event: NSEvent) -> NSEvent? {
-        if state.isRenaming { return event }   // the board name field gets every key
+        if state.isRenaming || state.titleFieldID != nil { return event }   // a name field gets every key
         if state.showingRecordings, handleRecordingKey(event) { return nil }
         let cmd = event.modifierFlags.contains(.command)
         let shift = event.modifierFlags.contains(.shift)
@@ -382,6 +389,9 @@ final class PanelController: NSObject, NSWindowDelegate {
             return nil
         case 14 where cmd: // cmd+E — edit the selected item's text
             beginEditing()
+            return nil
+        case 17 where cmd: // cmd+T — title the selection
+            beginTitling()
             return nil
         case 3 where cmd: // cmd+F — search (already open: take focus back)
             state.searchOpen = true
@@ -822,6 +832,41 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func togglePause() {
         (NSApp.delegate as? AppDelegate)?.togglePause()
+    }
+
+    // MARK: - Titles (⌘T)
+
+    /// ⌘T, or right-click › Rename: one title for every selected card, typed in the header
+    /// of the card at `index` (the cursor's by default); the others show it as it's typed.
+    /// Right-clicking outside the selection names just that card.
+    func beginTitling(at index: Int? = nil) {
+        let index = index ?? state.selection
+        guard !state.showingRecordings, state.items.indices.contains(index) else { return NSSound.beep() }
+        if !state.selectedIndices.contains(index) { state.selectSingle(index) }
+        let items = state.selectedItems
+        let titles = Set(items.map { $0.title ?? "" })
+        state.titleDraft = titles.count == 1 ? titles.first! : ""   // shared title, else blank
+        state.titlingIDs = Set(items.map(\.id))
+        state.titleFieldID = state.items[index].id
+    }
+
+    /// The field's Return or click-away (save), or Esc. A blank title takes it off. Ignores
+    /// the end-of-editing the field reports as it's torn down after either, or on close.
+    func finishTitling(save: Bool) {
+        guard state.titleFieldID != nil else { return }
+        let ids = state.titlingIDs
+        state.titleFieldID = nil
+        state.titlingIDs = []
+        guard save else { return }
+        let trimmed = state.titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmed.isEmpty ? nil : trimmed
+        DB.shared.setTitle(title, for: Array(ids))
+        // In place, not reloaded: a reload would collapse a multi-selection.
+        state.items = state.items.map { item in
+            var item = item
+            if ids.contains(item.id) { item.title = title }
+            return item
+        }
     }
 
     // MARK: - Inline text editing (⌘E)
