@@ -1,11 +1,14 @@
-# Release CopyPasta: push a tag like v1.2.0 on a commit on main.
-#   git tag -a v1.2.0 -m "What's new…" && git push origin v1.2.0
-# Tests, builds a universal app, signs it with Developer ID, notarizes and staples it, makes the
-# DMG and the Sparkle appcast (scripts/release.sh), publishes the GitHub release with both, then
-# bumps the Homebrew cask in slooowshutter/homebrew-tap. An annotated tag's message becomes the
-# release notes (on GitHub and in the update alert), otherwise GitHub's generated notes do.
-# A tag like v1.2.0-beta.1 makes a pre-release: not "latest", so neither the appcast URL nor
-# Homebrew see it.
+# Release CopyPasta: every push to main publishes an update, so installed copies (Sparkle,
+# Homebrew) always run what's on main.
+#   version   which version this push is, if any: the last release's X.Y.(Z+1), or Info.plist's
+#             CFBundleShortVersionString when that's higher (set it to 0.2.0 in a PR to release
+#             0.2.0). Skipped when nothing that goes into the app changed since the last release
+#             (docs, tests, CI), or the commit is already released (re-run of an old push).
+#   release   tests, builds a universal app, signs it with Developer ID, notarizes and staples it,
+#             makes the DMG and the Sparkle appcast (scripts/release.sh), publishes the GitHub
+#             release and its vX.Y.Z tag with both, then bumps the Homebrew cask in
+#             slooowshutter/homebrew-tap. The release notes (GitHub and the update alert) are the
+#             feat/fix/perf commit subjects since the last release.
 #
 # Secrets (repo Settings › Secrets and variables › Actions; README › Releasing has how to get them):
 #   DEVELOPER_ID_P12_BASE64     the Developer ID Application certificate + private key (.p12), base64
@@ -20,32 +23,61 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
 
 permissions:
   contents: write # create the release
 
+# One at a time, in push order: a push during a release waits, and a newer one replaces it
+# (its commits are in the newer one's release).
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+      last: ${{ steps.next.outputs.last }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the tags and the history since the last release
+
+      - name: Next version
+        id: next
+        run: |
+          # The release tags, made only by this workflow when it publishes (so each has a release).
+          LAST="$(git tag -l 'v*' --sort=-v:refname | grep -Em1 '^v[0-9]+\.[0-9]+\.[0-9]+$')"
+          if git merge-base --is-ancestor HEAD "$LAST"; then
+            echo "::notice::Already released in $LAST"; exit 0
+          fi
+          # Only what goes into CopyPasta.app (and how it's built) makes an update.
+          if git diff --quiet "$LAST" HEAD -- . ':!*.md' ':!docs' ':!Tests' ':!dictation' ':!packaging' ':!.github'; then
+            echo "::notice::Nothing in the app changed since $LAST: no update"; exit 0
+          fi
+          PLIST_VERSION="$(python3 -c 'import plistlib; print(plistlib.load(open("Info.plist", "rb"))["CFBundleShortVersionString"])')"
+          VERSION="${LAST#v}"
+          VERSION="${VERSION%.*}.$((${VERSION##*.} + 1))"
+          if [ "$(printf '%s\n' "${LAST#v}" "$PLIST_VERSION" | sort -V | tail -1)" != "${LAST#v}" ]; then
+            VERSION="$PLIST_VERSION" # a minor or major bump, set in Info.plist
+          fi
+          echo "$LAST → v$VERSION"
+          { echo "tag=v$VERSION"; echo "last=$LAST"; } >> "$GITHUB_OUTPUT"
+
   release:
+    needs: version
+    if: needs.version.outputs.tag != ''
     runs-on: macos-26
     timeout-minutes: 60
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.version.outputs.tag }}
+      LAST: ${{ needs.version.outputs.last }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # the build number (CFBundleVersion) is the commit count
-
-      - name: Check the tag
-        run: |
-          git fetch --force --tags origin # keep annotated tags annotated
-          # Build numbers only go up along one branch: release from main.
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
-            || { echo "::error::$TAG isn't on main. Tag a commit on main."; exit 1; }
 
       - name: Check the toolchain
         run: |
@@ -92,15 +124,13 @@ jobs:
           echo "NOTARY_KEY_PATH=$RUNNER_TEMP/notary-key.p8" >> "$GITHUB_ENV"
 
       - name: Release notes
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
+          # The squash-merged PR titles since the last release that users notice, as a list:
+          # "feat(panel): ⌘T renames cards (#18)" becomes "- ⌘T renames cards".
           NOTES="$RUNNER_TEMP/release-notes.md"
-          if [ "$(git cat-file -t "$TAG")" = tag ] && [ -n "$(git tag -l --format='%(contents)' "$TAG" | tr -d '[:space:]')" ]; then
-            git tag -l --format='%(contents)' "$TAG" | sed '/-----BEGIN PGP SIGNATURE-----/,$d' > "$NOTES"
-          else
-            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq .body > "$NOTES"
-          fi
+          git log --first-parent --format=%s "$LAST..HEAD" \
+            | perl -CS -ne 's/ *\(#\d+\)$//; print "- \u$1\n" if /^(?:feat|fix|perf)(?:\([^)]*\))?!?: *(.+)/' > "$NOTES"
+          [ -s "$NOTES" ] || echo "- Behind-the-scenes improvements." > "$NOTES"
           cat "$NOTES"
           echo "RELEASE_NOTES=$NOTES" >> "$GITHUB_ENV"
 
@@ -116,15 +146,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$TAG" == *-* ]]; then KIND=(--prerelease); else KIND=(--latest); fi
           # A draft until both files are up, so …/releases/latest/download/appcast.xml (the
-          # app's feed) never belongs to a release that doesn't have it yet.
-          gh release create "$TAG" dist/CopyPasta.dmg dist/appcast.xml --draft --verify-tag \
-            --title "CopyPasta ${TAG#v}" --notes-file "$RELEASE_NOTES" "${KIND[@]}"
-          gh release edit "$TAG" --draft=false "${KIND[@]}"
+          # app's feed) never belongs to a release that doesn't have it yet. Publishing it makes
+          # the tag, on this commit: a failed run leaves no tag behind, so a re-run redoes it.
+          gh release create "$TAG" dist/CopyPasta.dmg dist/appcast.xml --draft --target "$GITHUB_SHA" \
+            --title "CopyPasta ${TAG#v}" --notes-file "$RELEASE_NOTES" --latest
+          gh release edit "$TAG" --draft=false --latest
 
       - name: Update the Homebrew cask
-        if: ${{ !contains(github.ref_name, '-') }}
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ steps.release.outputs.version }}
