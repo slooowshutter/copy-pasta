@@ -25,7 +25,8 @@ enum DevPreview {
                 HStack(spacing: 14) {
                     ForEach(rows[r].indices, id: \.self) { i in
                         let sample = rows[r][i]
-                        CardView(item: sample.item, selected: r == 0 && i == 0, boardColor: sample.board)
+                        CardView(item: sample.item, selected: (r == 0 && i == 0) || sample.titleField, boardColor: sample.board,
+                                 titleField: sample.titleField ? .init(text: .constant(sample.item.title ?? ""), done: { _ in }) : nil)
                     }
                 }
             }
@@ -380,12 +381,12 @@ enum DevPreview {
         print("wrote \(path)")
     }
 
-    private struct Sample { let item: ClipItem; var board: Color? = nil }
+    private struct Sample { let item: ClipItem; var board: Color? = nil; var titleField = false }
 
     private static var nextID: Int64 = 1
 
     private static func item(_ kind: ClipItem.Kind, text: String? = nil, rtf: Data? = nil, app: String?,
-                             ago: TimeInterval, files: [String] = [], image: Data? = nil) -> ClipItem {
+                             ago: TimeInterval, files: [String] = [], image: Data? = nil, title: String? = nil) -> ClipItem {
         nextID += 1
         var w = 0, h = 0
         if let image, let src = CGImageSourceCreateWithData(image as CFData, nil),
@@ -396,7 +397,7 @@ enum DevPreview {
         return ClipItem(id: nextID, createdAt: Date().addingTimeInterval(-ago), kind: kind, plainText: text,
                         rtf: rtf, html: nil, imagePath: nil, thumb: image.flatMap { makeThumbnail($0) },
                         filePaths: files, sourceBundleID: app, sourceAppName: nil, contentHash: "h\(nextID)",
-                        charCount: text?.count ?? files.count, pixelW: w, pixelH: h)
+                        charCount: text?.count ?? files.count, pixelW: w, pixelH: h, title: title)
     }
 
     private static func rtf(_ parts: [(String, NSFont, NSColor)]) -> Data? {
@@ -451,7 +452,8 @@ enum DevPreview {
             Sample(item: item(.image, app: "com.apple.Preview", ago: 86400 * 9, image: smallIcon)),
             Sample(item: item(.text, text: "Hi Marc,\n\nThanks for the quick turnaround on the proposal. The team reviewed it this morning and we're aligned on scope and timeline. Two small things before we sign: could you split the onboarding fee into two milestones, and confirm the support hours are in our time zone? Once that's in, I'll get it over to legal the same day.\n\nBest,\nJordan", app: "com.apple.mail", ago: 86400 * 14)),
             Sample(item: item(.link, text: "https://www.notion.so/team/Q3-Roadmap-8f2a91c4", app: "com.apple.Safari", ago: 3600 * 26)),
-            Sample(item: item(.text, text: "You are a senior editor. Rewrite the text below so it's half as long, keeps every fact, and reads like a person wrote it.", app: "com.conductor.app", ago: 3600 * 50), board: Color(hex: "#FF8A3D")),
+            Sample(item: item(.text, text: "You are a senior editor. Rewrite the text below so it's half as long, keeps every fact, and reads like a person wrote it.", app: "com.conductor.app", ago: 3600 * 50, title: "Shorten it"), board: Color(hex: "#FF8A3D")),
+            Sample(item: item(.text, text: "Can you re-explain but much less verbose? Keep it SMS-type, like we were texting: direct and short. Keep this format until I tell you to stop.", app: "com.google.Chrome", ago: 86400 * 120, title: "SMS"), board: Color(hex: "#FF8A3D"), titleField: true),
         ]
     }
 }

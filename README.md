@@ -67,6 +67,7 @@ The panel slides up from the bottom of the screen, over the Dock, without taking
 - **`Shift`-click** / **`⇧← →`** — select a range to paste together
 - **`⌘`-click** — add a card to the selection, or take it out
 - **`⌘E`** — edit the selected text item; **`⌘⌫`** — delete the selection
+- **`⌘T`** — give the selected cards a title (one for all of them, shown in place of "Text"; searchable); also right-click › Rename
 - **Drag a card** — into another app (an image lands as a file), or onto a pinboard tab to pin it (drags the whole selection if the card is part of one)
 - **Right-click a card** — paste, copy, pin to a board, delete
 - **Click the open board** — rename it; **right-click a board** — rename, color, delete
@@ -128,7 +129,7 @@ Open from the menu bar icon › **Settings…**, or the panel's **•••** me
 
 ## Importing from Paste.app
 
-Moving from Paste (Setapp)? Quit CopyPasta, then run `/Applications/CopyPasta.app/Contents/MacOS/CopyPasta import-paste`: it brings your whole history and every pinboard across (rich text, images, files, links), with their names, colors and order. Paste's data is only read; running it again adds only what's new.
+Moving from Paste (Setapp)? Quit CopyPasta, then run `/Applications/CopyPasta.app/Contents/MacOS/CopyPasta import-paste`: it brings your whole history and every pinboard across (rich text, images, files, links), with their names, colors and order, and each card's title. Paste's data is only read; running it again adds only what's new.
 
 ## Development
 

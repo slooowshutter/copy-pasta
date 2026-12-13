@@ -4,8 +4,8 @@ import SQLite3
 
 /// `CopyPasta import-paste`: brings the history and pinboards of Paste (Setapp's Paste 7)
 /// across, whole: rich text, images, files and links, from Paste's own copy of what was on
-/// the clipboard, each item going through the same code as a live copy. Pinboards keep
-/// their names, colors and order. Run with CopyPasta quit; running it again adds only
+/// the clipboard, each item going through the same code as a live copy, with its title.
+/// Pinboards keep their names, colors and order. Run with CopyPasta quit; running it again adds only
 /// what's new.
 enum PasteImport {
     static let store = DB.supportDir.deletingLastPathComponent()
@@ -52,16 +52,16 @@ enum PasteImport {
             }
         }
 
-        struct Row { let list: Int64?; let app: Int64?; let date: Date; let order: Int64; let payload: Data?; let preview: Data? }
+        struct Row { let list: Int64?; let app: Int64?; let date: Date; let order: Int64; let payload: Data?; let preview: Data?; let title: String? }
         var rows: [Row] = []
         query(paste, """
             SELECT i.ZLIST, i.ZSOURCEAPPLICATION, COALESCE(i.ZTIMESTAMP, i.ZCREATEDAT, 0), i.ZDISPLAYORDERINPINBOARD,
-                   d.ZRAWPASTEBOARDITEMS, i.ZRAWPREVIEW
+                   d.ZRAWPASTEBOARDITEMS, i.ZRAWPREVIEW, NULLIF(TRIM(i.ZTITLE), '')
             FROM ZITEMENTITY i LEFT JOIN ZITEMDATAENTITY d ON d.Z_PK = i.ZDATA
             """) { row in
             rows.append(Row(list: row.isNull(0) ? nil : row.int(0), app: row.isNull(1) ? nil : row.int(1),
                             date: Date(timeIntervalSinceReferenceDate: row.double(2)), order: row.int(3),
-                            payload: row.data(4), preview: row.data(5)))
+                            payload: row.data(4), preview: row.data(5), title: row.text(6)))
         }
         // A pinboard's order is the one arranged in Paste; CopyPasta shows a board newest
         // first: its items' dates, newest first, go to them in Paste's order.
@@ -91,6 +91,7 @@ enum PasteImport {
             let app = row.app.flatMap { apps[$0] }
             capture.sourceBundleID = app?.bundleID
             capture.sourceAppName = app?.name
+            capture.title = row.title
             if let boardID { capture.contentHash += ":b\(boardID)" }   // as pinning does
             DB.shared.upsert(capture, boardID: boardID, at: dates[n] ?? row.date)
             added += 1

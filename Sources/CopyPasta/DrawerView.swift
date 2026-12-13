@@ -156,12 +156,16 @@ struct DrawerView: View {
 
     private var hintText: String {
         let n = state.selectedIndices.count
+        if state.titleFieldID != nil {
+            let naming = state.titlingIDs.count > 1 ? "One title for \(state.titlingIDs.count) cards   " : ""
+            return naming + "⏎ save   esc cancel   leave it empty to remove the title"
+        }
         if n > 1 {
-            return "\(n) selected   ⇧← → adjust   ⏎ paste all   ⌘C copy all\(state.searchOpen ? "" : "   ⌘⌫ delete")   esc"
+            return "\(n) selected   ⇧← → adjust   ⏎ paste all   ⌘C copy all   ⌘T rename all\(state.searchOpen ? "" : "   ⌘⌫ delete")   esc"
         }
         if state.showingRecordings { return RecordingsTab.hint }
-        if state.searchOpen { return "← → navigate   ⇧← → multiselect   ⏎ paste   ⌘E edit   esc clear search" }
-        return "type to search   ← → navigate   ⇧← → multiselect   ⌘← ⌘→ boards   ⏎ paste   ⌘E edit   esc close"
+        if state.searchOpen { return "← → navigate   ⇧← → multiselect   ⏎ paste   ⌘E edit   ⌘T rename   esc clear search" }
+        return "type to search   ← → navigate   ⇧← → multiselect   ⌘← ⌘→ boards   ⏎ paste   ⌘E edit   ⌘T rename   esc close"
     }
 
     private var emptyMessage: String {
@@ -263,7 +267,10 @@ struct DrawerView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 14) {   // + the cards' 3pt ring margins = a 20pt gap
                 ForEach(Array(state.items.enumerated()), id: \.element.id) { index, item in
-                    CardView(item: item, selected: state.selectedIndices.contains(index), boardColor: state.currentBoard?.color)
+                    CardView(item: item, selected: state.selectedIndices.contains(index), boardColor: state.currentBoard?.color,
+                             titleDraft: state.titleFieldID != nil && state.titlingIDs.contains(item.id) ? state.titleDraft : nil,
+                             titleField: state.titleFieldID == item.id
+                                ? .init(text: $state.titleDraft, done: { ctrl.finishTitling(save: $0) }) : nil)
                         .id(item.id)
                         .onTapGesture { ctrl.cardClicked(at: index) }
                         .onDrag { ctrl.beginDrag(item, at: index) }
@@ -346,6 +353,7 @@ struct DrawerView: View {
         let count = targets.count > 1 ? " \(targets.count) Items" : ""
         Button("Paste\(count)") { ctrl.paste(targets) }
         Button("Copy\(count)") { ctrl.copy(targets) }
+        Button("Rename\(count)") { ctrl.beginTitling(at: index) }
         Divider()
         Menu("Pin\(count) to") {
             ForEach(state.boards) { board in
@@ -501,6 +509,7 @@ struct PanelTextField: NSViewRepresentable {
     @Binding var text: String
     var placeholder = ""
     var selectsAllOnFocus = false
+    var font: NSFont = .systemFont(ofSize: 14)
     var onSubmit: () -> Void = {}
     var onCancel: () -> Void = {}
 
@@ -513,7 +522,7 @@ struct PanelTextField: NSViewRepresentable {
         field.usesSingleLineMode = true
         field.cell?.isScrollable = true
         field.cell?.wraps = false
-        field.font = .systemFont(ofSize: 14)
+        field.font = font
         field.selectsAllOnFocus = selectsAllOnFocus
         field.delegate = context.coordinator
         return field
@@ -592,6 +601,15 @@ struct CardView: View {
     let item: ClipItem
     let selected: Bool
     var boardColor: Color?
+    /// ⌘T: the title being typed, shown in place of this card's; `titleField` on the card
+    /// it's typed in.
+    var titleDraft: String? = nil
+    var titleField: TitleField? = nil
+
+    struct TitleField {
+        let text: Binding<String>
+        let done: (_ save: Bool) -> Void
+    }
 
     static let width: CGFloat = 236
     static let height: CGFloat = 236
@@ -628,7 +646,16 @@ struct CardView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.system(size: 13.5, weight: .semibold))
+            if let titleField {
+                PanelTextField(text: titleField.text, placeholder: kindName, selectsAllOnFocus: true,
+                               font: .systemFont(ofSize: 13.5, weight: .semibold),
+                               onSubmit: { titleField.done(true) }, onCancel: { titleField.done(false) })
+                    .padding(.horizontal, 4)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.black.opacity(0.22)))
+                    .padding(.leading, -6)   // the text stays where the title was (the field insets it 2pt)
+            } else {
+                Text(title).font(.system(size: 13.5, weight: .semibold))
+            }
             Text(age).font(.system(size: 11)).opacity(0.8)
         }
         .lineLimit(1)
@@ -650,8 +677,13 @@ struct CardView: View {
         .clipped()
     }
 
-    // The header shows the *type*; the content lives in the body.
+    /// The header shows the card's title, else its *type*; the content lives in the body.
     private var title: String {
+        let typed = titleDraft?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return typed.map { $0.isEmpty ? kindName : $0 } ?? item.title ?? kindName
+    }
+
+    private var kindName: String {
         switch item.kind {
         case .text: return "Text"
         case .link: return "Link"
