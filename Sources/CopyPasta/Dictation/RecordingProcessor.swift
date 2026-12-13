@@ -2,10 +2,18 @@ import AVFoundation
 import Foundation
 
 enum RecordingProcessingError: LocalizedError {
+    case noSpeechDetected
+    case emptyTranscript
+    case incompleteLiveCapture
     case incompleteSavedCapture
 
     var errorDescription: String? {
-        "Microphone capture was interrupted. The recorded parts and partial transcript were kept; audio from the interruption could not be recovered."
+        switch self {
+        case .noSpeechDetected: return "No speech was detected. Ready to record again."
+        case .emptyTranscript: return "The transcription service returned no text. The recording was kept for Retry."
+        case .incompleteLiveCapture: return "Live transcription did not finish."
+        case .incompleteSavedCapture: return "The microphone was interrupted. Some words may be missing."
+        }
     }
 }
 
@@ -40,7 +48,7 @@ struct ProcessedRecording {
 
 protocol RecordingTranscriptionService: Sendable {
     func transcribe(
-        apiKey: String, model: String, transcriptionContext: String?, audio: RecordedAudio
+        apiKey: String, model: String, transcriptionContext: String?, vocabulary: [String], audio: RecordedAudio
     ) async throws -> String
 }
 
@@ -52,32 +60,47 @@ protocol TranscriptCleanupService: Sendable {
 final class RecordingProcessor {
     private let recordingStore: RecordingStore
     private let historyStore: TranscriptHistoryStore
-    private let openRouterService: any RecordingTranscriptionService
+    private let transcriptionService: any RecordingTranscriptionService
     private let cleanupService: any TranscriptCleanupService
 
     init(
         recordingStore: RecordingStore,
         historyStore: TranscriptHistoryStore,
-        openRouterService: any RecordingTranscriptionService,
+        transcriptionService: any RecordingTranscriptionService = OpenRouterService(),
         cleanupService: any TranscriptCleanupService = OpenRouterService()
     ) {
         self.recordingStore = recordingStore
         self.historyStore = historyStore
-        self.openRouterService = openRouterService
+        self.transcriptionService = transcriptionService
         self.cleanupService = cleanupService
     }
 
+    /// Only a complete live result can take this path. No file request or editor is involved.
+    func finishLive(sessionID: UUID, transcript: String) async throws -> ProcessedRecording {
+        try Task.checkCancellation()
+        let session = try recordingStore.load(sessionID)
+        guard session.canUseLiveTranscript, session.savedCaptureContinuous != false,
+              session.requiresFreshTranscription != true, let text = normalized(transcript)
+        else { throw RecordingProcessingError.incompleteLiveCapture }
+
+        try recordingStore.saveDraftTranscript(text, sessionID: sessionID)
+        try recordingStore.setTranscriptSource("live", for: sessionID)
+        try recordingStore.saveFinalTranscript(text, sessionID: sessionID)
+        return try await archive(sessionID: sessionID, finalTranscript: text)
+    }
+
+    /// An explicit Send or Retry, or dictation with live transcription turned off.
     func process(
         sessionID: UUID,
         apiKey: String,
-        preferredTranscript: String? = nil,
+        cleanupAPIKey: String = "",
         onProgress: (RecordingProcessingProgress) -> Void
     ) async throws -> ProcessedRecording {
         try Task.checkCancellation()
         let session = try recordingStore.load(sessionID)
         let finalTranscript: String
 
-        if (session.transcriptSource != "live" || session.canUseLiveTranscript),
+        if session.transcriptSource != "live",
            let cachedFinal = recordingStore.finalTranscript(
             sessionID: sessionID
         ) {
@@ -86,7 +109,6 @@ final class RecordingProcessor {
             let draftTranscript = try await resolveDraft(
                 session: session,
                 apiKey: apiKey,
-                preferredTranscript: preferredTranscript,
                 onProgress: onProgress
             )
             try Task.checkCancellation()
@@ -96,10 +118,10 @@ final class RecordingProcessor {
                     transcriptPreview: draftTranscript
                 ))
                 let cleaned = try await cleanupService.cleanUp(
-                    apiKey: apiKey, transcript: draftTranscript, configuration: cleanup
+                    apiKey: cleanupAPIKey, transcript: draftTranscript, configuration: cleanup
                 )
                 try Task.checkCancellation()
-                guard let text = normalized(cleaned) else { throw OpenRouterServiceError.emptyTranscript }
+                guard let text = normalized(cleaned) else { throw RecordingProcessingError.emptyTranscript }
                 finalTranscript = text
             } else {
                 finalTranscript = draftTranscript
@@ -111,9 +133,14 @@ final class RecordingProcessor {
             )
         }
 
+        return try await archive(sessionID: sessionID, finalTranscript: finalTranscript)
+    }
+
+    private func archive(sessionID: UUID, finalTranscript: String) async throws -> ProcessedRecording {
         try Task.checkCancellation()
+        let session = try recordingStore.load(sessionID)
         let historyItem = try await historyStore.archive(
-            session: recordingStore.load(sessionID),
+            session: session,
             recordingDirectory: recordingStore.directoryURL(for: session.id),
             text: finalTranscript
         )
@@ -137,22 +164,9 @@ final class RecordingProcessor {
     private func resolveDraft(
         session: RecordingSession,
         apiKey: String,
-        preferredTranscript: String?,
         onProgress: (RecordingProcessingProgress) -> Void
     ) async throws -> String {
-        if session.requiresFreshTranscription != true,
-           session.canUseLiveTranscript,
-           session.savedCaptureContinuous != false,
-           let preferredTranscript = normalized(preferredTranscript) {
-            try recordingStore.saveDraftTranscript(
-                preferredTranscript,
-                sessionID: session.id
-            )
-            try recordingStore.setTranscriptSource("live", for: session.id)
-            return preferredTranscript
-        }
-
-        if (session.transcriptSource != "live" || session.canUseLiveTranscript),
+        if session.transcriptSource != "live",
            let cachedDraft = recordingStore.draftTranscript(
             sessionID: session.id
         ) {
@@ -220,10 +234,11 @@ final class RecordingProcessor {
                     rawTranscript = nil
                 } else {
                     do {
-                        let transcript = try await openRouterService.transcribe(
+                        let transcript = try await transcriptionService.transcribe(
                             apiKey: apiKey,
                             model: session.resolvedTranscriptionModel,
                             transcriptionContext: context,
+                            vocabulary: session.vocabulary ?? [],
                             audio: item.1
                         )
                         try Task.checkCancellation()
@@ -234,7 +249,7 @@ final class RecordingProcessor {
                             cleaned: false
                         )
                         rawTranscript = transcript
-                    } catch OpenRouterServiceError.emptyTranscript where isSilent {
+                    } catch RecordingProcessingError.emptyTranscript where isSilent {
                         try Task.checkCancellation()
                         rawTranscript = nil
                     }
@@ -274,7 +289,7 @@ final class RecordingProcessor {
             guard session.savedCaptureContinuous != false else {
                 throw RecordingProcessingError.incompleteSavedCapture
             }
-            throw OpenRouterServiceError.noSpeechDetected
+            throw RecordingProcessingError.noSpeechDetected
         }
         return finalTranscript
     }
@@ -284,13 +299,6 @@ final class RecordingProcessor {
         if let configuredContext = session.resolvedTranscriptionContext {
             contextParts.append(configuredContext)
         }
-        if let vocabulary = session.vocabulary, !vocabulary.isEmpty {
-            contextParts.append(
-                "Personal vocabulary:\n" +
-                vocabulary.joined(separator: ", ")
-            )
-        }
-
         let screenshotURL = recordingStore.screenshotURL(for: session)
         if let visibleText = await ScreenshotContextExtractor.extractText(
             from: screenshotURL

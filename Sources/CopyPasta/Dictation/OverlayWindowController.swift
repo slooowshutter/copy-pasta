@@ -146,6 +146,7 @@ private struct IslandHost: View {
             ?? (state.liveInstructionsShortened ? "Live instructions limited to 1,024 characters" : nil)
             ?? (state.phase == .recording ? progress : nil)
         s.showsRecoveryActions = state.showsRecoveryActions
+        s.supportsScreenContext = state.supportsScreenContext
         s.screenshot = state.attachedScreenshot?.previewImage
         s.screenshotSource = state.attachedScreenshot?.sourceDescription
         s.isCapturingScreenshot = state.isCapturingScreenshot

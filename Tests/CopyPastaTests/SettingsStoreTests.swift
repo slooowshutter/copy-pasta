@@ -18,9 +18,12 @@ final class TestSettings {
     var openAI: SharedAPIKey {
         SharedAPIKey(store: CredentialStore(service: suite, account: "openai-api-key", localDirectory: keys))
     }
+    var gemini: SharedAPIKey {
+        SharedAPIKey(store: CredentialStore(service: suite, account: "gemini-api-key", localDirectory: keys))
+    }
 
     func makeStore() -> SettingsStore {
-        SettingsStore(defaults: defaults, credentials: openRouter, openAICredentials: openAI)
+        SettingsStore(defaults: defaults, credentials: openRouter, openAICredentials: openAI, geminiCredentials: gemini)
     }
 
     func tearDown() {
@@ -31,6 +34,54 @@ final class TestSettings {
 
 @MainActor
 final class SettingsStoreTests: XCTestCase {
+    func testGeminiIsDefaultAndProviderChangesKeepTheDictionaryAndOtherModel() throws {
+        let fixture = TestSettings()
+        defer { fixture.tearDown() }
+        let settings = fixture.makeStore()
+        XCTAssertEqual(settings.dictationProvider, .gemini)
+        XCTAssertTrue(settings.realtimeTranscriptionEnabled)
+        try settings.setPersonalDictionary(["  Marc ", "marc", "Vercel"])
+        settings.transcriptionModel = "custom/transcribe"
+        settings.dictationProvider = .openAI
+        settings.geminiAPIKey = "google-test"
+        XCTAssertEqual(fixture.makeStore().dictationProvider, .openAI)
+        settings.dictationProvider = .gemini
+        let reloaded = fixture.makeStore()
+        XCTAssertEqual(reloaded.dictationProvider, .gemini)
+        XCTAssertEqual(reloaded.personalDictionary, ["Marc", "Vercel"])
+        XCTAssertEqual(reloaded.transcriptionModel, "custom/transcribe")
+    }
+
+    func testExistingKeysKeepTheirProviderUntilGeminiIsSetUp() throws {
+        let fixture = TestSettings()
+        defer { fixture.tearDown() }
+        try fixture.openRouter.write("router-test")
+        let settings = fixture.makeStore()
+        XCTAssertEqual(settings.dictationProvider, .openAI)
+        settings.openAIAPIKey = "openai-test"
+        XCTAssertEqual(settings.dictationProvider, .openAI)
+        settings.geminiAPIKey = "  google-test  "
+        let reloaded = fixture.makeStore()
+        XCTAssertEqual(reloaded.dictationProvider, .gemini)
+        XCTAssertEqual(reloaded.geminiAPIKey, "google-test")
+        XCTAssertEqual(reloaded.openAIAPIKey, "openai-test")
+        XCTAssertEqual(reloaded.openRouterAPIKey, "router-test")
+        reloaded.geminiAPIKey = ""
+        XCTAssertFalse(fixture.makeStore().hasGeminiAPIKey)
+        XCTAssertEqual(fixture.makeStore().dictationProvider, .gemini, "Removing a key must not reroute audio")
+    }
+
+    func testClearingExistingGeminiKeyWithoutProviderPreferenceKeepsGemini() throws {
+        let fixture = TestSettings()
+        defer { fixture.tearDown() }
+        try fixture.gemini.write("google-test")
+        try fixture.openAI.write("openai-test")
+        let settings = fixture.makeStore()
+        XCTAssertEqual(settings.dictationProvider, .gemini)
+        settings.geminiAPIKey = ""
+        XCTAssertEqual(fixture.makeStore().dictationProvider, .gemini)
+    }
+
     func testCleanupIsOptionalAndPersistsFullInstructions() throws {
         let fixture = TestSettings()
         defer { fixture.tearDown() }
@@ -143,26 +194,17 @@ final class SettingsStoreTests: XCTestCase {
         settings.openRouterAPIKey = "sk-or-test"
 
         XCTAssertEqual(settings.openRouterAPIKey, "sk-or-test")
-        XCTAssertEqual(
-            settings.realtimeTranscriptionAvailability,
-            .missingOpenAIAPIKey
-        )
-        XCTAssertFalse(settings.canUseRealtimeGPTTranscribe)
+        XCTAssertFalse(settings.hasOpenAIAPIKey)
 
         settings.openAIAPIKey = "sk-openai-test"
 
         XCTAssertEqual(settings.openAIAPIKey, "sk-openai-test")
         XCTAssertEqual(settings.openRouterAPIKey, "sk-or-test")
         XCTAssertTrue(settings.realtimeTranscriptionEnabled)
-        XCTAssertEqual(settings.realtimeTranscriptionAvailability, .available)
-        XCTAssertTrue(settings.canUseRealtimeGPTTranscribe)
+        XCTAssertTrue(settings.hasOpenAIAPIKey)
 
         settings.transcriptionModel = "mistralai/voxtral-mini-transcribe"
-        XCTAssertEqual(
-            settings.realtimeTranscriptionAvailability,
-            .available
-        )
-        XCTAssertTrue(settings.canUseRealtimeGPTTranscribe)
+        XCTAssertTrue(settings.hasOpenAIAPIKey)
     }
 
     func testDelayDefaultsAndEveryPresetPersists() {

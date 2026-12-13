@@ -35,6 +35,7 @@ final class OpenRouterServiceTests: XCTestCase {
                 selectedModel
             )
             XCTAssertEqual(payload["temperature"] as? Int, 0)
+            XCTAssertEqual(payload["keyterms"] as? [String], ["Marc", "CopyPasta"])
             XCTAssertNil(payload["prompt"])
 
             let provider = try XCTUnwrap(
@@ -81,6 +82,7 @@ final class OpenRouterServiceTests: XCTestCase {
             apiKey: "test-key",
             model: selectedModel,
             transcriptionContext: transcriptionContext,
+            vocabulary: ["Marc", "CopyPasta"],
             audio: RecordedAudio(
                 fileURL: fileURL,
                 format: "wav",
@@ -386,7 +388,7 @@ final class OpenRouterServiceTests: XCTestCase {
         let processor = RecordingProcessor(
             recordingStore: recordingStore,
             historyStore: historyStore,
-            openRouterService: service
+            transcriptionService: service
         )
 
         let requestCount = LockedCounter()
@@ -443,7 +445,7 @@ final class OpenRouterServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testProcessorArchivesPreferredRealtimeTranscriptWithoutUpload() async throws {
+    func testProcessorArchivesCompletedRealtimeTranscriptWithoutUpload() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -465,7 +467,7 @@ final class OpenRouterServiceTests: XCTestCase {
         let processor = RecordingProcessor(
             recordingStore: recordingStore,
             historyStore: historyStore,
-            openRouterService: service
+            transcriptionService: service
         )
 
         URLProtocolStub.handler = { _ in
@@ -473,11 +475,8 @@ final class OpenRouterServiceTests: XCTestCase {
             throw URLError(.badServerResponse)
         }
 
-        let result = try await processor.process(
-            sessionID: session.id,
-            apiKey: "unused-key",
-            preferredTranscript: "  Realtime result.  ",
-            onProgress: { _ in }
+        let result = try await processor.finishLive(
+            sessionID: session.id, transcript: "  Realtime result.  "
         )
 
         XCTAssertEqual(result.transcript, "Realtime result.")
@@ -485,6 +484,30 @@ final class OpenRouterServiceTests: XCTestCase {
             try historyStore.item(id: session.id)?.text,
             "Realtime result."
         )
+    }
+
+    @MainActor
+    func testInterruptedLiveStreamPreservesPreviewAndAudioUntilManualRetry() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = RecordingStore(rootDirectory: root)
+        let history = TranscriptHistoryStore(rootDirectory: root)
+        let session = try store.createSession(
+            transcriptionModel: "gemini-transcribe-1", vocabulary: ["Marc"],
+            liveTranscriptionModel: "gemini-transcribe-live-1"
+        )
+        _ = try addAudibleChunk(to: store, sessionID: session.id, sample: 10_000)
+        try store.saveLivePartialTranscript("Bonjour", sessionID: session.id)
+        try store.setCaptureContinuity(live: false, saved: true, for: session.id)
+        let processor = RecordingProcessor(recordingStore: store, historyStore: history)
+        do {
+            _ = try await processor.finishLive(sessionID: session.id, transcript: "Bonjour")
+            XCTFail("An incomplete stream must not deliver or upload the recording")
+        } catch RecordingProcessingError.incompleteLiveCapture {}
+        XCTAssertNil(try history.item(id: session.id))
+        XCTAssertNil(store.finalTranscript(sessionID: session.id))
+        XCTAssertEqual(store.livePartialTranscript(sessionID: session.id), "Bonjour")
+        XCTAssertEqual(try store.audioChunks(for: store.load(session.id)).count, 1)
     }
 
     @MainActor
@@ -510,7 +533,7 @@ final class OpenRouterServiceTests: XCTestCase {
         let processor = RecordingProcessor(
             recordingStore: recordingStore,
             historyStore: historyStore,
-            openRouterService: service
+            transcriptionService: service
         )
 
         URLProtocolStub.handler = { request in
@@ -532,7 +555,7 @@ final class OpenRouterServiceTests: XCTestCase {
                 onProgress: { _ in }
             )
             XCTFail("Uncertain empty output must preserve the recording")
-        } catch OpenRouterServiceError.emptyTranscript {}
+        } catch RecordingProcessingError.emptyTranscript {}
         XCTAssertNoThrow(try recordingStore.load(session.id))
         XCTAssertNil(try historyStore.item(id: session.id))
     }
@@ -565,7 +588,7 @@ final class OpenRouterServiceTests: XCTestCase {
         let processor = RecordingProcessor(
             recordingStore: recordingStore,
             historyStore: historyStore,
-            openRouterService: service
+            transcriptionService: service
         )
 
         let firstAttemptCount = LockedCounter()
@@ -693,7 +716,7 @@ final class OpenRouterServiceTests: XCTestCase {
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [URLProtocolStub.self]
-        let processor = RecordingProcessor(recordingStore: store, historyStore: history, openRouterService: OpenRouterService(urlSession: URLSession(configuration: configuration)))
+        let processor = RecordingProcessor(recordingStore: store, historyStore: history, transcriptionService: OpenRouterService(urlSession: URLSession(configuration: configuration)))
         let result = try await processor.process(sessionID: session.id, apiKey: "key", onProgress: { _ in })
         XCTAssertEqual(result.transcript, "SuperSamuel")
         XCTAssertEqual(count.value, 1)
@@ -714,9 +737,10 @@ final class OpenRouterServiceTests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [URLProtocolStub.self]
         let service = OpenRouterService(urlSession: URLSession(configuration: configuration))
-        let processor = RecordingProcessor(recordingStore: store, historyStore: history, openRouterService: service, cleanupService: service)
+        let processor = RecordingProcessor(recordingStore: store, historyStore: history, transcriptionService: service, cleanupService: service)
+        try store.saveDraftTranscript("Original words", sessionID: session.id)
         do {
-            _ = try await processor.process(sessionID: session.id, apiKey: "key", preferredTranscript: "Original words", onProgress: { _ in })
+            _ = try await processor.process(sessionID: session.id, apiKey: "unused", cleanupAPIKey: "key", onProgress: { _ in })
             XCTFail("Cancelled cleanup must not deliver")
         } catch let error as URLError { XCTAssertEqual(error.code, .cancelled) }
         XCTAssertEqual(store.draftTranscript(sessionID: session.id), "Original words")
@@ -768,10 +792,11 @@ final class OpenRouterServiceTests: XCTestCase {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [URLProtocolStub.self]
             let service = OpenRouterService(urlSession: URLSession(configuration: configuration))
-            let processor = RecordingProcessor(recordingStore: store, historyStore: history, openRouterService: service, cleanupService: service)
+            let processor = RecordingProcessor(recordingStore: store, historyStore: history, transcriptionService: service, cleanupService: service)
+            try store.saveDraftTranscript("Um, test Gemini 3.8.", sessionID: session.id)
             if failsFirst {
                 do {
-                    _ = try await processor.process(sessionID: session.id, apiKey: "key", preferredTranscript: "Um, test Gemini 3.8.", onProgress: { _ in })
+                    _ = try await processor.process(sessionID: session.id, apiKey: "unused", cleanupAPIKey: "key", onProgress: { _ in })
                     XCTFail("Cleanup failure must remain retryable")
                 } catch OpenRouterServiceError.requestFailed {}
                 XCTAssertEqual(store.draftTranscript(sessionID: session.id), "Um, test Gemini 3.8.")
@@ -781,7 +806,7 @@ final class OpenRouterServiceTests: XCTestCase {
             }
             let result = try await processor.process(
                 sessionID: session.id, apiKey: "key",
-                preferredTranscript: failsFirst ? nil : "Um, test Gemini 3.8.",
+                cleanupAPIKey: "key",
                 onProgress: { XCTAssertEqual($0.stage, .cleaningUp) }
             )
             XCTAssertEqual(result.transcript, "Test Gemini 3.8.")
@@ -918,11 +943,10 @@ final class OpenRouterServiceTests: XCTestCase {
         configuration.protocolClasses = [URLProtocolStub.self]
         let processor = RecordingProcessor(
             recordingStore: store, historyStore: history,
-            openRouterService: OpenRouterService(urlSession: URLSession(configuration: configuration))
+            transcriptionService: OpenRouterService(urlSession: URLSession(configuration: configuration))
         )
-        let result = try await processor.process(
-            sessionID: session.id, apiKey: "unused", preferredTranscript: "Live words about SuperSamuel.",
-            onProgress: { _ in XCTFail("No saved-audio transcription progress expected") }
+        let result = try await processor.finishLive(
+            sessionID: session.id, transcript: "Live words about SuperSamuel."
         )
         XCTAssertEqual(result.transcript, "Live words about SuperSamuel.")
         XCTAssertEqual(try history.metadata(id: session.id)?.workflow.transcriptSource, "live")
@@ -967,11 +991,15 @@ final class OpenRouterServiceTests: XCTestCase {
             configuration.protocolClasses = [URLProtocolStub.self]
             let processor = RecordingProcessor(
                 recordingStore: reloadedStore, historyStore: history,
-                openRouterService: OpenRouterService(urlSession: URLSession(configuration: configuration))
+                transcriptionService: OpenRouterService(urlSession: URLSession(configuration: configuration))
             )
+            do {
+                _ = try await processor.finishLive(sessionID: session.id, transcript: "Live preview")
+                XCTFail("Legacy previews need an explicit file request")
+            } catch RecordingProcessingError.incompleteLiveCapture {}
+            XCTAssertEqual(count.value, 0)
             let result = try await processor.process(
-                sessionID: session.id, apiKey: "test-key",
-                preferredTranscript: "Live preview", onProgress: { _ in }
+                sessionID: session.id, apiKey: "test-key", onProgress: { _ in }
             )
             XCTAssertEqual(count.value, 1)
             XCTAssertEqual(result.transcript, "Final result with full instructions.")
@@ -997,11 +1025,11 @@ final class OpenRouterServiceTests: XCTestCase {
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [URLProtocolStub.self]
-        let processor = RecordingProcessor(recordingStore: store, historyStore: history, openRouterService: OpenRouterService(urlSession: URLSession(configuration: configuration)))
+        let processor = RecordingProcessor(recordingStore: store, historyStore: history, transcriptionService: OpenRouterService(urlSession: URLSession(configuration: configuration)))
         do {
-            _ = try await processor.process(sessionID: session.id, apiKey: "key", preferredTranscript: "Only live fragment", onProgress: { _ in })
+            _ = try await processor.process(sessionID: session.id, apiKey: "key", onProgress: { _ in })
             XCTFail("The second part has an uncertain transcription")
-        } catch OpenRouterServiceError.emptyTranscript {}
+        } catch RecordingProcessingError.emptyTranscript {}
         XCTAssertEqual(count.value, 2)
         XCTAssertNil(try history.item(id: session.id))
         XCTAssertEqual(try store.audioChunks(for: store.load(session.id)).count, 2)
@@ -1015,7 +1043,7 @@ final class OpenRouterServiceTests: XCTestCase {
         let history = TranscriptHistoryStore(rootDirectory: root)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [URLProtocolStub.self]
-        let processor = RecordingProcessor(recordingStore: store, historyStore: history, openRouterService: OpenRouterService(urlSession: URLSession(configuration: configuration)))
+        let processor = RecordingProcessor(recordingStore: store, historyStore: history, transcriptionService: OpenRouterService(urlSession: URLSession(configuration: configuration)))
         URLProtocolStub.handler = { _ in
             XCTFail("Digital silence does not need a provider request")
             throw URLError(.badServerResponse)
@@ -1027,7 +1055,7 @@ final class OpenRouterServiceTests: XCTestCase {
             do {
                 _ = try await processor.process(sessionID: session.id, apiKey: "key", onProgress: { _ in })
                 XCTFail("Silent audio does not produce a transcript")
-            } catch OpenRouterServiceError.noSpeechDetected {
+            } catch RecordingProcessingError.noSpeechDetected {
                 XCTAssertTrue(continuous)
             } catch RecordingProcessingError.incompleteSavedCapture {
                 XCTAssertFalse(continuous)
@@ -1068,7 +1096,7 @@ final class OpenRouterServiceTests: XCTestCase {
             configuration.protocolClasses = [URLProtocolStub.self]
             let processor = RecordingProcessor(
                 recordingStore: RecordingStore(rootDirectory: root), historyStore: history,
-                openRouterService: OpenRouterService(urlSession: URLSession(configuration: configuration))
+                transcriptionService: OpenRouterService(urlSession: URLSession(configuration: configuration))
             )
 
             let result = try await processor.process(sessionID: session.id, apiKey: "key", onProgress: { _ in })
@@ -1101,7 +1129,7 @@ final class OpenRouterServiceTests: XCTestCase {
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [URLProtocolStub.self]
-        let processor = RecordingProcessor(recordingStore: store, historyStore: history, openRouterService: OpenRouterService(urlSession: URLSession(configuration: configuration)))
+        let processor = RecordingProcessor(recordingStore: store, historyStore: history, transcriptionService: OpenRouterService(urlSession: URLSession(configuration: configuration)))
         let result = try await processor.process(sessionID: session.id, apiKey: "key", onProgress: { _ in })
         XCTAssertEqual(result.transcript, "Captured words")
         XCTAssertNotNil(result.captureWarning)
@@ -1122,7 +1150,7 @@ final class OpenRouterServiceTests: XCTestCase {
         _ = try addAudibleChunk(to: store, sessionID: session.id, sample: 0)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [URLProtocolStub.self]
-        let processor = RecordingProcessor(recordingStore: store, historyStore: history, openRouterService: OpenRouterService(urlSession: URLSession(configuration: configuration)))
+        let processor = RecordingProcessor(recordingStore: store, historyStore: history, transcriptionService: OpenRouterService(urlSession: URLSession(configuration: configuration)))
         URLProtocolStub.handler = { _ in
             XCTFail("Initial verified silence skips upload")
             throw URLError(.badServerResponse)
@@ -1130,7 +1158,7 @@ final class OpenRouterServiceTests: XCTestCase {
         do {
             _ = try await processor.process(sessionID: session.id, apiKey: "key", onProgress: { _ in })
             XCTFail("Initial silence produces a no-speech outcome")
-        } catch OpenRouterServiceError.noSpeechDetected {}
+        } catch RecordingProcessingError.noSpeechDetected {}
 
         try store.prepareForProcessing(sessionID: session.id, forceRetranscription: true, screenshotSourceURL: nil)
         let count = LockedCounter()
@@ -1153,9 +1181,9 @@ final class OpenRouterServiceTests: XCTestCase {
         let history = TranscriptHistoryStore(fileManager: manager, rootDirectory: root)
         let session = try store.createSession()
         _ = try addAudibleChunk(to: store, sessionID: session.id, sample: 10_000)
-        let processor = RecordingProcessor(recordingStore: store, historyStore: history, openRouterService: OpenRouterService())
+        let processor = RecordingProcessor(recordingStore: store, historyStore: history, transcriptionService: OpenRouterService())
         let attempt = Task {
-            try await processor.process(sessionID: session.id, apiKey: "unused", preferredTranscript: "Live words", onProgress: { _ in })
+            try await processor.finishLive(sessionID: session.id, transcript: "Live words")
         }
         await fulfillment(of: [copyStarted], timeout: 3)
         attempt.cancel()
@@ -1180,7 +1208,7 @@ final class OpenRouterServiceTests: XCTestCase {
         let firstStarted = expectation(description: "Original provider request started")
         let retryStarted = expectation(description: "Retry provider request started")
         let provider = SuspendedTranscriptionService(started: [firstStarted, retryStarted])
-        let processor = RecordingProcessor(recordingStore: store, historyStore: history, openRouterService: provider)
+        let processor = RecordingProcessor(recordingStore: store, historyStore: history, transcriptionService: provider)
         let original = Task {
             try await processor.process(sessionID: session.id, apiKey: "key", onProgress: { _ in })
         }
@@ -1370,7 +1398,7 @@ private actor SuspendedTranscriptionService: RecordingTranscriptionService {
     init(started: [XCTestExpectation]) { self.started = started }
 
     func transcribe(
-        apiKey: String, model: String, transcriptionContext: String?, audio: RecordedAudio
+        apiKey: String, model: String, transcriptionContext: String?, vocabulary: [String], audio: RecordedAudio
     ) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             responses.append(continuation)

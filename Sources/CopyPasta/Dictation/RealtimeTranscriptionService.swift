@@ -59,10 +59,17 @@ struct RealtimeTranscriptAssembler {
         partialText[itemID, default: ""] += delta
     }
 
-    mutating func complete(transcript: String, itemID: String) {
-        guard !itemID.isEmpty else { return }
+    mutating func complete(transcript: String, itemID: String) throws {
+        guard !itemID.isEmpty else { throw RealtimeTranscriptionError.invalidEvent }
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A silent turn can legitimately be empty. Losing a turn that already had
+        // words needs a retry, even when earlier turns completed successfully.
+        if text.isEmpty, let preview = partialText[itemID] ?? finalText[itemID],
+           !preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw RealtimeTranscriptionError.invalidEvent
+        }
         registerIfNeeded(itemID)
-        finalText[itemID] = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        finalText[itemID] = text
         partialText[itemID] = nil
         pendingItemIDs.remove(itemID)
     }
@@ -160,7 +167,7 @@ extension URLSessionWebSocketTask: RealtimeWebSocketConnection {}
 /// All commit acknowledgements and turn completions must settle before finalization.
 @MainActor
 final class RealtimeTranscriptionService {
-    static let transcriptionModel = "gpt-live-transcribe"
+    static let transcriptionModel = DictationProvider.openAI.liveModel
     static let silenceDurationMilliseconds = RealtimeSpeechPauseDetector.silenceDurationMilliseconds
     static let maximumContextCharacters = 1_024
 
@@ -438,7 +445,7 @@ final class RealtimeTranscriptionService {
                   let transcript = event["transcript"] as? String else {
                 throw RealtimeTranscriptionError.invalidEvent
             }
-            assembler.complete(transcript: transcript, itemID: itemID)
+            try assembler.complete(transcript: transcript, itemID: itemID)
             onSnapshot(assembler.combinedText)
         case "conversation.item.input_audio_transcription.failed":
             let error = event["error"] as? [String: Any]

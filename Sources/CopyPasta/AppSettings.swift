@@ -248,11 +248,12 @@ final class AppSettings: ObservableObject {
 /// was the dictation app CopyPasta absorbed). A key the user cleared stays cleared.
 struct SharedAPIKey {
     let store: CredentialStore
-    /// Where SuperSamuel kept the same key; nil imports nothing (tests).
+    /// Only providers shared with SuperSamuel have an older key to import.
     let superSamuel: CredentialStore?
 
     static let openRouter = SharedAPIKey(account: "openrouter-api-key")
     static let openAI = SharedAPIKey(account: "openai-api-key")
+    static let gemini = SharedAPIKey(store: CredentialStore(account: "gemini-api-key"))
 
     init(account: String) {
         self.init(

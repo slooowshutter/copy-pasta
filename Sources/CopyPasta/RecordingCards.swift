@@ -38,14 +38,14 @@ struct RecordingCard: Identifiable {
     /// what ⏎ does when there are no words to paste instead.
     var primary: (label: String, icon: String, action: RecordingAction)? {
         guard needsAttention else { return nil }
-        if status == .notSent { return ("Send Anyway", "arrow.up", .send) }
         if keyMissing { return ("Add Key…", "key.fill", .addKey) }
+        if status == .notSent { return ("Send Audio", "arrow.up", .send) }
         if audioBytes > 0 { return ("Retry", "arrow.clockwise", .retry) }
         return nil
     }
 }
 
-enum RecordingAction { case copy, duplicate, play, retry, send, addKey, reveal, trash }
+enum RecordingAction { case copy, duplicate, play, retry, send, transcribeAgain, addKey, reveal, trash }
 
 /// The recording that's playing: where it's got to and how long it is, and a way to jump.
 /// Its own object, so only the playing card redraws as the time moves.
@@ -135,7 +135,7 @@ struct RecordingCardView: View {
         case .recording: "Recording"
         case .transcribing: "Transcribing…"
         case .transcribed: "Transcript"
-        case .notSent: "Not sent"
+        case .notSent: "Saved for later"
         case .failed: "Failed"
         }
     }
@@ -184,14 +184,14 @@ struct RecordingCardView: View {
     }
 
     /// Failed or unsent, but with words (the live transcript): those, ready to paste, under
-    /// what happened to the final transcript; Retry or Send Anyway still go for the final.
+    /// what happened to the transcript. Retry or Send Audio transcribes the saved file.
     private var backupContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: card.status == .notSent ? "circle.dashed" : "xmark.circle.fill")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(card.status == .notSent ? .white.opacity(0.45) : Color(hex: "#FF6B6B"))
-                (Text(card.status == .notSent ? "Final not sent" : "Final failed").fontWeight(.semibold)
+                (Text(card.status == .notSent ? "Saved" : "Incomplete").fontWeight(.semibold)
                     + Text(card.message.map { " · \($0)" } ?? "").foregroundColor(.white.opacity(0.5)))
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.85))
@@ -209,7 +209,7 @@ struct RecordingCardView: View {
                 HStack(spacing: 6) {
                     CardButton(label: "Copy", icon: "doc.on.doc", prominent: true) { perform(.copy) }
                     if let primary = card.primary {
-                        CardButton(icon: primary.icon, help: "\(primary.label): the final transcript") { perform(primary.action) }
+                        CardButton(icon: primary.icon, help: primary.label) { perform(primary.action) }
                     }
                     if card.audioBytes > 0 { playButton(labeled: false) }
                     CardButton(icon: "trash", help: "Move to Trash") { perform(.trash) }
@@ -301,7 +301,7 @@ struct RecordingCardView: View {
         list.append(card.audioBytes > 0
             ? Check(state: .ok, label: "Audio saved", detail: "\(Self.clock(card.duration)) · \(Self.size(card.audioBytes))")
             : Check(state: .missing, label: "No audio", detail: card.inputDevice ?? "0 KB"))
-        if card.keyMissing { list.append(Check(state: .missing, label: "OpenRouter key", detail: "missing")) }
+        if card.keyMissing { list.append(Check(state: .missing, label: "API key", detail: "missing")) }
         list.append(Check(state: card.status == .notSent ? .waiting : .missing, label: "Transcript",
                           detail: card.status == .notSent ? "not sent" : "not received"))
         if let source = card.screenSource { list.append(Check(state: .ok, label: "Screen context", detail: source)) }

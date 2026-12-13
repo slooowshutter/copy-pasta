@@ -4,6 +4,125 @@ import XCTest
 
 @MainActor
 final class AudioCaptureServiceTests: XCTestCase {
+    func testStopReleasesDeliveryEvenIfAnInputCallbackIsStillRetained() throws {
+        let microphone = SampleInput()
+        let service = AudioCaptureService(makeLiveInput: { microphone })
+        let url = temporaryAudioURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        weak var listener: NSObject?
+        do {
+            let token = NSObject()
+            listener = token
+            try service.start(at: url, liveSampleRate: 16_000) { _ in _ = token }
+        }
+        // Core Audio or NotificationCenter can hold a callback beyond removal.
+        let callback = microphone.reader
+        microphone.speak(frames: 12_000)
+        _ = try service.stop()
+        withExtendedLifetime(callback) {
+            XCTAssertNil(listener)
+        }
+    }
+
+    func testFailedStartupWithCapturedSpeechKeepsAudioWithoutStartingOver() throws {
+        let microphone = SampleInput()
+        microphone.failAfterFrames = 12_000
+        let service = AudioCaptureService(
+            makeRecorder: { _ in
+                XCTFail("The recording already contains samples.")
+                return TestAudioRecorder()
+            },
+            makeLiveInput: { microphone }
+        )
+        let url = temporaryAudioURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+        XCTAssertThrowsError(try service.start(at: url, liveSampleRate: 16_000) { _ in
+            XCTFail("An aborted startup must not stream any audio.")
+        })
+        XCTAssertFalse(service.hasActiveRecording)
+        XCTAssertTrue(service.liveCaptureInterrupted)
+        XCTAssertEqual(service.recordedDuration, 0.25, accuracy: 0.001)
+        XCTAssertEqual(try AVAudioFile(forReading: url).length, 4_000, accuracy: 10)
+    }
+
+    func testUnavailableLiveInputFallsBackToFileWithoutOverwritingAnything() throws {
+        let microphone = SampleInput()
+        microphone.failAfterFrames = 0
+        let fallback = TestAudioRecorder()
+        let service = AudioCaptureService(
+            makeRecorder: { url in
+                XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+                fallback.url = url
+                return fallback
+            },
+            makeLiveInput: { microphone }
+        )
+        let url = temporaryAudioURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+        try service.start(at: url, liveSampleRate: 16_000) { _ in XCTFail("No live samples expected") }
+        XCTAssertTrue(service.liveCaptureInterrupted)
+        XCTAssertTrue(service.isRecording)
+        XCTAssertEqual(service.checkHealth(), .healthy)
+        try writeSilentAAC(to: url, seconds: 0.25)
+        let audio = try service.stop()
+        XCTAssertEqual(try XCTUnwrap(audio.duration), 0.25, accuracy: 0.01)
+        XCTAssertTrue(service.liveCaptureInterrupted)
+    }
+
+    func testLiveGapStaysReportedAfterStopAndTheAudioRemainsPlayable() throws {
+        let microphone = SampleInput()
+        let service = AudioCaptureService(makeLiveInput: { microphone })
+        let url = temporaryAudioURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+        try service.start(at: url, liveSampleRate: 16_000) { _ in }
+        microphone.speak(frames: 12_000)
+        microphone.speak(frames: 12_000, startingAt: 13_000)
+        XCTAssertTrue(service.liveCaptureInterrupted)
+        _ = try service.stop()
+        XCTAssertTrue(service.liveCaptureInterrupted)
+        XCTAssertEqual(try AVAudioFile(forReading: url).length, 8_000, accuracy: 10)
+        XCTAssertThrowsError(try service.start(at: url, liveSampleRate: 16_000) { _ in })
+        XCTAssertEqual(try AVAudioFile(forReading: url).length, 8_000, accuracy: 10)
+    }
+
+    func testStopDrainsTheSameMicrophoneAudioIntoLiveAndSavedTranscripts() throws {
+        let cases: [(Int, AVAudioChannelCount, Double)] = [
+            (16_000, 1, 16_000), (44_100, 2, 24_000), (48_000, 1, 16_000), (48_000, 1, 24_000)
+        ]
+        for (inputRate, channels, rate) in cases {
+            let microphone = SampleInput(sampleRate: Double(inputRate), channels: channels)
+            let service = AudioCaptureService(makeLiveInput: { microphone })
+            let url = temporaryAudioURL()
+            defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+            var live = Data()
+            try service.start(at: url, liveSampleRate: rate) { live.append($0) }
+            // No run loop turn between the last tap and Stop. A final short block must survive.
+            microphone.speak(frames: inputRate)
+            let recording = try service.stop()
+            XCTAssertFalse(service.liveCaptureInterrupted)
+            XCTAssertEqual(try XCTUnwrap(recording.duration), 1, accuracy: 0.001)
+            XCTAssertEqual(Double(live.count) / (rate * 2), 1, accuracy: 0.001)
+            let file = try AVAudioFile(forReading: url)
+            XCTAssertEqual(file.processingFormat.sampleRate, 16_000)
+            let decoded = try XCTUnwrap(AVAudioPCMBuffer(
+                pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)
+            ))
+            try file.read(into: decoded)
+            let samples = try XCTUnwrap(decoded.floatChannelData?[0])
+            let saved = Array(UnsafeBufferPointer(start: samples, count: Int(decoded.frameLength)))
+            let streamed = live.withUnsafeBytes { $0.bindMemory(to: Int16.self).map { Float($0) / 32768 } }
+            for output in [streamed, saved] {
+                let edge = output.count / 20
+                XCTAssertGreaterThan(output.prefix(edge).max() ?? 0, 0.2)
+                XCTAssertGreaterThan(output.suffix(edge).max() ?? 0, 0.2)
+                XCTAssertLessThan(output.dropFirst(edge * 5).prefix(edge).map(abs).max() ?? 1, 0.02)
+            }
+        }
+    }
+
     func testSilenceKeepsRecorderHealthyButMissingSamplesDoNot() throws {
         var now: TimeInterval = 10
         let recorder = TestAudioRecorder()
@@ -135,6 +254,45 @@ final class AudioCaptureServiceTests: XCTestCase {
     }
 }
 
+@MainActor
+final class SampleInput: LiveAudioInput {
+    let format: AVAudioFormat
+    var failAfterFrames: Int?
+    private(set) var reader: (@Sendable (AVAudioPCMBuffer, Int64?) -> Void)?
+    var isRunning: Bool { reader != nil }
+
+    init(sampleRate: Double = 48_000, channels: AVAudioChannelCount = 1) {
+        format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channels)!
+    }
+
+    func start(onBuffer: @escaping @Sendable (AVAudioPCMBuffer, Int64?) -> Void,
+               onInterruption: @escaping @Sendable () -> Void) throws {
+        reader = onBuffer
+        if let failAfterFrames {
+            speak(frames: failAfterFrames)
+            throw AudioCaptureError.inputUnavailable
+        }
+    }
+
+    func speak(frames: Int, startingAt: Int64 = 0) {
+        // Reuse a single buffer as the engine may do after each tap.
+        let block = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2_048)!
+        for offset in stride(from: 0, to: frames, by: 2_048) {
+            block.frameLength = AVAudioFrameCount(min(frames - offset, 2_048))
+            for i in 0..<Int(block.frameLength) {
+                let frame = offset + i
+                // A stereo input can have voice on the right channel and a silent left one.
+                block.floatChannelData![0][i] = 0
+                block.floatChannelData![Int(format.channelCount) - 1][i] = frame < 2_400 || frame >= frames - 2_400
+                    ? 0.5 * sin(Float(frame) * .pi / 24) : 0
+            }
+            reader?(block, startingAt + Int64(offset))
+        }
+    }
+
+    func stop() { reader = nil }
+}
+
 private final class TestAudioRecorder: AudioRecording {
     var url = URL(fileURLWithPath: "/unused")
     var delegate: (any AVAudioRecorderDelegate)?
@@ -200,6 +358,15 @@ final class RealtimeSampleMonitorTests: XCTestCase {
 }
 
 final class RealtimeAudioDeliveryBufferTests: XCTestCase {
+    func testMainThreadStallStopsLiveBufferingUntilTheNextRecording() {
+        let buffer = RealtimeAudioDeliveryBuffer()
+        let chunk = Data(repeating: 42, count: 48_000)
+        // A blocked UI must not retain an entire recording's worth of PCM.
+        for _ in 0..<90 { _ = buffer.enqueue { chunk } }
+        XCTAssertLessThan(buffer.drain().count, 90)
+        XCTAssertFalse(buffer.enqueue { chunk })
+    }
+
     func testStopDrainsFinalBuffersInOrderAndRejectsLaterAudio() {
         let buffer = RealtimeAudioDeliveryBuffer()
         XCTAssertTrue(buffer.enqueue { Data([1]) })

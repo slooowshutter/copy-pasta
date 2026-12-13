@@ -17,6 +17,7 @@ final class AppState: ObservableObject {
     /// `transcriptText` is a status message ("Recording locally…"), not words: the Island
     /// shows it as a note, never as the transcript.
     @Published var transcriptIsProgress = true
+    @Published var supportsScreenContext = true
     @Published var attachedScreenshot: AttachedScreenshot?
     @Published var screenshotStatusMessage: String?
     @Published var isCapturingScreenshot = false
