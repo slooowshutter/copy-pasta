@@ -4,6 +4,48 @@ import XCTest
 
 @MainActor
 final class LiveDictationTests: XCTestCase {
+    func testQuietLiveSpeechKeepsRecordingPastTwoMinutes() async throws {
+        let run = try DictationRun(.openAI)
+        defer { run.cleanUp() }
+        await run.controller.startRecording()
+        run.input.speak(frames: 24_000, amplitude: 0.004)
+        // The live recognizer can hear speech below the waveform's display range.
+        try await run.advance(to: 119)
+        run.stream.preview("Bonjour")
+        try await run.advance(to: 120)
+        XCTAssertEqual(run.controller.liveState.phase, .recording)
+        XCTAssertNil(run.controller.liveState.captureStatusMessage)
+
+        run.stream.preview("Bonjour Marc")
+        try await run.advance(to: 239)
+        XCTAssertEqual(run.controller.liveState.phase, .recording)
+        XCTAssertFalse(run.controller.liveState.showsRecoveryActions)
+        run.controller.stopAndProcessRecording()
+        try await run.waitUntilSettled()
+        XCTAssertEqual(run.board.string(forType: .string), "Bonjour Marc.")
+        XCTAssertTrue(run.fileProviders.isEmpty)
+    }
+
+    func testBlankAndRepeatedPreviewsDoNotExtendSilenceLimit() async throws {
+        let run = try DictationRun(.gemini)
+        defer { run.cleanUp() }
+        await run.controller.startRecording()
+        run.input.speak(frames: 24_000, amplitude: 0)
+        run.stream.preview("First phrase")
+        try await run.advance(to: 119)
+        run.stream.preview("  ")
+        XCTAssertEqual(run.controller.liveState.transcriptText, "First phrase")
+        run.stream.preview(" First phrase\n")
+        try await run.advance(to: 120)
+
+        let saved = try XCTUnwrap(run.store.pendingSessions().first)
+        XCTAssertTrue(saved.lastError?.contains("2 minutes without speech") == true)
+        XCTAssertTrue(run.controller.liveState.showsRecoveryActions)
+        XCTAssertEqual(try run.store.audioChunks(for: saved).count, 1)
+        XCTAssertFalse(run.stream.finished)
+        XCTAssertTrue(run.fileProviders.isEmpty)
+    }
+
     func testRedStopKeepsPreviewAndMakesFileUploadAnExplicitChoice() async throws {
         let run = try DictationRun(.gemini)
         defer { run.cleanUp() }
@@ -253,6 +295,9 @@ final class LiveDictationTests: XCTestCase {
 
 @MainActor
 private final class DictationRun {
+    private let start = Date()
+    private final class Clock { var elapsed: TimeInterval = 0 }
+    private let clock = Clock()
     let fixture = TestSettings()
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let board = NSPasteboard.withUniqueName()
@@ -287,6 +332,7 @@ private final class DictationRun {
                 },
                 makeLiveInput: { [input] in input }
             ),
+            recordingClock: { [clock, start] in start.addingTimeInterval(clock.elapsed) },
             microphonePermission: {}, clipboard: ClipboardService(pasteboard: board),
             makeLiveSession: { [stream] selected, snapshot in
                 XCTAssertEqual(selected, provider)
@@ -298,6 +344,15 @@ private final class DictationRun {
                 return files
             }
         )
+    }
+
+    func advance(to seconds: TimeInterval) async throws {
+        clock.elapsed = seconds
+        for _ in 0..<100 {
+            if controller.liveState.elapsedSeconds >= seconds { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Recording timer did not reach \(seconds) seconds")
     }
 
     func waitUntilSettled() async throws {
