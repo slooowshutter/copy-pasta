@@ -274,7 +274,7 @@ final class SampleInput: LiveAudioInput {
         }
     }
 
-    func speak(frames: Int, startingAt: Int64 = 0) {
+    func speak(frames: Int, startingAt: Int64 = 0, amplitude: Float = 0.5) {
         // Reuse a single buffer as the engine may do after each tap.
         let block = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2_048)!
         for offset in stride(from: 0, to: frames, by: 2_048) {
@@ -284,7 +284,7 @@ final class SampleInput: LiveAudioInput {
                 // A stereo input can have voice on the right channel and a silent left one.
                 block.floatChannelData![0][i] = 0
                 block.floatChannelData![Int(format.channelCount) - 1][i] = frame < 2_400 || frame >= frames - 2_400
-                    ? 0.5 * sin(Float(frame) * .pi / 24) : 0
+                    ? amplitude * sin(Float(frame) * .pi / 24) : 0
             }
             reader?(block, startingAt + Int64(offset))
         }

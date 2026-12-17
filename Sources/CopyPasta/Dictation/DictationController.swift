@@ -40,11 +40,12 @@ final class DictationController {
     /// Call from the host menu's `menuWillOpen`: refreshes recordings, history and checkmarks.
     func menuWillOpen(_ menu: NSMenu) { menuBarController?.menuWillOpen(menu) }
 
+    private let recordingClock: () -> Date
     private var elapsedTimer: Timer?
     private var startedAt: Date?
     private var isStartingRecording = false
     private var hasDetectedMicrophoneSignal = false
-    /// Last moment the level looked like speech; see stopForgottenRecordingIfNeeded.
+    /// Either a speech-level meter reading or new words in the live transcript.
     private var lastSpeechAt: Date?
     private var isShowingMicrophoneWarning = false
     private var lastTranscript = ""
@@ -71,6 +72,7 @@ final class DictationController {
         recordingStore: RecordingStore? = nil,
         historyStore: TranscriptHistoryStore? = nil,
         audioCapture: AudioCaptureService? = nil,
+        recordingClock: @escaping () -> Date = Date.init,
         microphonePermission: (() async throws -> Void)? = nil,
         clipboard: ClipboardService? = nil,
         makeLiveSession: @escaping LiveFactory = { $0.makeLiveSession(onSnapshot: $1) },
@@ -80,6 +82,7 @@ final class DictationController {
         self.recordingStore = recordingStore ?? RecordingStore()
         self.historyStore = historyStore ?? TranscriptHistoryStore()
         self.audioCapture = audioCapture ?? AudioCaptureService()
+        self.recordingClock = recordingClock
         self.microphonePermission = microphonePermission
         self.clipboard = clipboard ?? ClipboardService()
         self.makeLiveSession = makeLiveSession
@@ -283,11 +286,20 @@ final class DictationController {
             let chunkURL = try recordingStore.beginChunk(in: session.id)
             let liveKey = configuration.live ? configuration.provider.liveKey(in: settings) : ""
             if !liveKey.isEmpty {
+                var lastPreview = ""
                 realtimeSession = makeLiveSession(configuration.provider) { [weak self] transcript in
                     guard let self, self.realtimeSession != nil,
                           self.activeRecordingID == session.id || self.processingSessionID == session.id
                     else { return }
-                    self.appState.setTranscriptPreview(fullText: transcript)
+                    // Quiet speech can be recognized below the meter threshold. A silent
+                    // turn can also repeat the previous snapshot without any new speech.
+                    let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty, text != lastPreview else { return }
+                    lastPreview = text
+                    if self.activeRecordingID == session.id {
+                        self.lastSpeechAt = self.recordingClock()
+                    }
+                    self.appState.setTranscriptPreview(fullText: text)
                 }
             }
 
@@ -318,7 +330,7 @@ final class DictationController {
 
             recoverySessionID = nil
             activeRecordingID = session.id
-            startedAt = Date()
+            startedAt = recordingClock()
             lastSpeechAt = nil
             hasDetectedMicrophoneSignal = false
             isShowingMicrophoneWarning = false
@@ -361,7 +373,7 @@ final class DictationController {
             cancelActiveRealtimeTranscription()
             if case AudioCaptureError.emptyRecording = error,
                savedCaptureContinuous,
-               let startedAt, Date().timeIntervalSince(startedAt) < 0.15 {
+               let startedAt, recordingClock().timeIntervalSince(startedAt) < 0.15 {
                 try? recordingStore.markReady(sessionID, message: "Recording was too short. The saved audio was kept.")
                 activeRecordingID = nil
                 resetToIdle()
@@ -921,9 +933,8 @@ final class DictationController {
                     return
                 }
 
-                self.appState.setElapsed(
-                    seconds: Date().timeIntervalSince(startedAt)
-                )
+                let now = self.recordingClock()
+                self.appState.setElapsed(seconds: now.timeIntervalSince(startedAt))
                 self.monitorCaptureHealth()
                 let level = self.audioCapture.currentLevel()
                 self.appState.pushLevel(level)
@@ -931,7 +942,7 @@ final class DictationController {
                     level: level,
                     elapsed: self.appState.elapsedSeconds
                 )
-                self.stopForgottenRecordingIfNeeded(level: level)
+                self.stopForgottenRecordingIfNeeded(level: level, now: now)
             }
         }
     }
@@ -979,7 +990,7 @@ final class DictationController {
         level: Float,
         elapsed: TimeInterval
     ) {
-        if level >= 0.025 {
+        if level >= 0.025 || lastSpeechAt != nil {
             hasDetectedMicrophoneSignal = true
             if isShowingMicrophoneWarning {
                 isShowingMicrophoneWarning = false
@@ -1010,10 +1021,10 @@ final class DictationController {
     // without uploading a file. The Island offers Retry or Trash.
     static let silenceLimit: TimeInterval = 120
     static let lengthLimit: TimeInterval = 30 * 60
-    /// About -32 dB average: speech near the Mac's microphone is well above it, a quiet room below.
+    /// About -32 dB average. Also used when live transcription is off or unavailable.
     static let speechLevel: Float = 0.22
 
-    private func stopForgottenRecordingIfNeeded(level: Float, now: Date = Date()) {
+    private func stopForgottenRecordingIfNeeded(level: Float, now: Date) {
         guard appState.phase == .recording, let startedAt else { return }
         if level >= Self.speechLevel { lastSpeechAt = now }
         guard let reason = Self.forgottenRecordingReason(startedAt: startedAt, lastSpeechAt: lastSpeechAt, now: now)
