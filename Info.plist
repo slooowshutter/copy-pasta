@@ -40,6 +40,9 @@
          installed copies only accept updates signed with it, so never change this. -->
     <key>SUPublicEDKey</key>
     <string>oF7/8vpK42sgl4IpCIVRND37YyViNvgSabaxfXN7GFw=</string>
+    <!-- Keep daily checks, but always ask before installing a release. -->
+    <key>SUAllowsAutomaticUpdates</key>
+    <false/>
     <key>SUEnableAutomaticChecks</key>
     <true/>
 </dict>

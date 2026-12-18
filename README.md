@@ -32,7 +32,7 @@ Dictation used to be a separate app, SuperSamuel. The first launch copies its se
 brew install --cask slooowshutter/tap/copypasta
 ```
 
-Both are the release build, signed with a Developer ID and notarized by Apple, so it opens like any app. It updates itself: once a day it checks for a new version and asks before installing it (or menu bar icon › **Check for Updates…**). Homebrew leaves updates to the app.
+Both are the release build, signed with a Developer ID and notarized by Apple, so it opens like any app. CopyPasta checks for updates once a day. When a new version is available, the next time you open the clipboard panel you can choose **Update Now** or **Skip This Version**. Skipping silences prompts until a newer release arrives. You can still install a skipped version from the menu bar icon › **Check for Updates…**. Homebrew leaves updates to the app.
 
 To build from source instead (takes ~30s):
 

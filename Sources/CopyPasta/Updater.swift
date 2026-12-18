@@ -7,7 +7,7 @@ import Sparkle
 /// the private key matching Info.plist's `SUPublicEDKey`, and newer means a higher
 /// `CFBundleVersion` (the commit count, see build.sh).
 ///
-/// Builds without a real `SUPublicEDKey` (the placeholder in the repo's Info.plist, `swift run`)
+/// Builds without a real `SUPublicEDKey` (such as `swift run`)
 /// leave the updater off and "Check for Updates…" disabled: README › Releasing sets the key up.
 @MainActor
 final class Updater: NSObject {
@@ -16,15 +16,11 @@ final class Updater: NSObject {
     /// Called when `pendingVersion` changes, to retitle the menu item.
     var onChange: (@MainActor () -> Void)?
 
-    /// A newer version a background check found that the user hasn't looked at yet. CopyPasta
-    /// has no window of its own to put Sparkle's alert in front of, so rather than popping it
-    /// over whatever app the user is in, the menu bar menu offers it ("Update to 1.2.0…").
-    private(set) var pendingVersion: String?
-
-    private var controller: SPUStandardUpdaterController?
-
-    var isEnabled: Bool { controller != nil }
-    var canCheckForUpdates: Bool { controller?.updater.canCheckForUpdates ?? false }
+    private var updater: SPUUpdater?
+    private lazy var driver = UpdateDriver(hostBundle: .main, delegate: self)
+    var pendingVersion: String? { isEnabled ? driver.pendingVersion : nil }
+    var isEnabled: Bool { updater != nil }
+    var canCheckForUpdates: Bool { updater?.canCheckForUpdates ?? false }
 
     /// "Check for Updates…", or "Update to 1.2.0…" once a background check found that version.
     var menuTitle: String {
@@ -32,13 +28,12 @@ final class Updater: NSObject {
     }
 
     func start() {
-        guard controller == nil, Self.isConfigured(.main) else { return }
-        let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil,
-                                                      userDriverDelegate: self)
+        guard updater == nil, Self.isConfigured(.main) else { return }
+        driver.onChange = { [weak self] in self?.onChange?() }
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: nil)
         do {
-            // Not `controller.startUpdater()`: that shows an alert when it fails.
-            try controller.updater.start()
-            self.controller = controller
+            try updater.start()
+            self.updater = updater
         } catch {
             NSLog("CopyPasta: the updater didn't start: \(error.localizedDescription)")
         }
@@ -47,8 +42,8 @@ final class Updater: NSObject {
     /// Checks now and shows the result, or brings forward the update a background check found.
     func checkForUpdates() {
         NSApp.activate(ignoringOtherApps: true) // a menu bar app: the window would open behind
-        guard let controller else { return explainUpdatesOff() }
-        controller.checkForUpdates(nil)
+        guard let updater else { return explainUpdatesOff() }
+        updater.checkForUpdates()
     }
 
     /// The status menu disables "Check for Updates…" in builds that can't update, but the
@@ -76,38 +71,67 @@ final class Updater: NSObject {
         return true
     }
 
-    private func setPending(_ version: String?) {
-        guard pendingVersion != version else { return }
-        pendingVersion = version
-        onChange?()
+    /// Return true when the installer takes over instead of opening the drawer.
+    func offerPendingUpdate() -> Bool {
+        guard pendingVersion != nil else { return false }
+        let previousApp = NSWorkspace.shared.frontmostApplication
+        NSApp.activate(ignoringOtherApps: true)
+        let installing = driver.offerPendingUpdate()
+        if !installing { previousApp?.activate() }
+        return installing
     }
 }
 
-/// Gentle reminders (sparkle-project.org/documentation/gentle-reminders): Sparkle shows a
-/// background check's update itself only when it can put it in focus, e.g. right after launch.
-/// Otherwise, and in case that alert ends up behind other windows, the menu offers it.
 extension Updater: SPUStandardUserDriverDelegate {
     nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
+}
 
-    nonisolated func standardUserDriverShouldHandleShowingScheduledUpdate(
-        _ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool
-    ) -> Bool {
-        immediateFocus
+/// Keep Sparkle's manual checks, download UI and installer. Only the scheduled
+/// offer waits for the next drawer opening. Sparkle persists .skip for this build.
+@MainActor
+final class UpdateDriver: SPUStandardUserDriver {
+    var onChange: (() -> Void)?
+    private var pending: (item: SUAppcastItem, reply: (SPUUserUpdateChoice) -> Void)? {
+        didSet { onChange?() }
+    }
+    var pendingVersion: String? { pending?.item.displayVersionString }
+
+    override func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState,
+                                  reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        guard !state.userInitiated, !appcastItem.isInformationOnlyUpdate, !appcastItem.isCriticalUpdate else {
+            super.showUpdateFound(with: appcastItem, state: state, reply: reply)
+            return
+        }
+        pending = (appcastItem, reply)
     }
 
-    nonisolated func standardUserDriverWillHandleShowingUpdate(
-        _ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState
-    ) {
-        guard !state.userInitiated else { return }
-        let version = update.displayVersionString
-        MainActor.assumeIsolated { setPending(version) }
+    @discardableResult
+    func offerPendingUpdate(confirm: @MainActor (SUAppcastItem) -> Bool = UpdateDriver.confirmUpdate) -> Bool {
+        guard let offer = pending else { return false }
+        pending = nil
+        let install = confirm(offer.item)
+        offer.reply(install ? .install : .skip)
+        return install
     }
 
-    nonisolated func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
-        MainActor.assumeIsolated { setPending(nil) }
+    private static func confirmUpdate(item: SUAppcastItem) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "CopyPasta \(item.displayVersionString) is available"
+        let notes = item.itemDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hint = "If you skip this version, we’ll ask again when a newer one is available."
+        alert.informativeText = notes.isEmpty ? hint : "\(notes)\n\n\(hint)"
+        alert.addButton(withTitle: "Update Now")
+        alert.addButton(withTitle: "Skip This Version").keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
-    nonisolated func standardUserDriverWillFinishUpdateSession() {
-        MainActor.assumeIsolated { setPending(nil) }
+    override func showUpdateInFocus() {
+        if pending != nil { offerPendingUpdate() }
+        else { super.showUpdateInFocus() }
+    }
+
+    override func dismissUpdateInstallation() {
+        pending = nil
+        super.dismissUpdateInstallation()
     }
 }
