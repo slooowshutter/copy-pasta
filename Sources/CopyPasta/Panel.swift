@@ -256,7 +256,11 @@ final class PanelController: NSObject, NSWindowDelegate {
         let now = Date()
         guard now.timeIntervalSince(lastToggle) > 0.25 else { return }
         lastToggle = now
-        isVisible ? hide() : show()
+        if isVisible {
+            hide()
+        } else if !MainActor.assumeIsolated({ Updater.shared.offerPendingUpdate() }) {
+            show()
+        }
     }
 
     func show() {
