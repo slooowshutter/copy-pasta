@@ -18,7 +18,7 @@ final class DictationController {
     private let settings: SettingsStore
     private let permissions = PermissionsService()
     private let audioCapture: AudioCaptureService
-    typealias LiveFactory = @MainActor (DictationProvider, @escaping (String) -> Void) -> any LiveTranscriptionSession
+    typealias LiveFactory = @MainActor (RecordingConfiguration, @escaping (String) -> Void) -> any LiveTranscriptionSession
     private let makeLiveSession: LiveFactory
     private let makeFileService: (DictationProvider) -> any RecordingTranscriptionService
     private let clipboard: ClipboardService
@@ -75,7 +75,7 @@ final class DictationController {
         recordingClock: @escaping () -> Date = Date.init,
         microphonePermission: (() async throws -> Void)? = nil,
         clipboard: ClipboardService? = nil,
-        makeLiveSession: @escaping LiveFactory = { $0.makeLiveSession(onSnapshot: $1) },
+        makeLiveSession: @escaping LiveFactory = { $0.provider.makeLiveSession(languageHints: $0.languageHints, onSnapshot: $1) },
         makeFileService: @escaping (DictationProvider) -> any RecordingTranscriptionService = { $0.makeFileService() }
     ) {
         self.settings = settings ?? SettingsStore.shared
@@ -287,7 +287,7 @@ final class DictationController {
             let liveKey = configuration.live ? configuration.provider.liveKey(in: settings) : ""
             if !liveKey.isEmpty {
                 var lastPreview = ""
-                realtimeSession = makeLiveSession(configuration.provider) { [weak self] transcript in
+                realtimeSession = makeLiveSession(configuration) { [weak self] transcript in
                     guard let self, self.realtimeSession != nil,
                           self.activeRecordingID == session.id || self.processingSessionID == session.id
                     else { return }

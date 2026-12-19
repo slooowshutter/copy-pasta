@@ -104,7 +104,9 @@ Click the eye to tuck the Island into the notch while you record. The timer stay
 ### Choose a provider
 
 - **Gemini** is the default for new installs. Paste a [Google AI Studio key](https://aistudio.google.com/apikey) in **Settings › API Keys › Gemini**. Existing OpenAI users can keep their setup until they add a Gemini key. An explicit choice in **Settings › Dictation › Provider** always wins.
-- **OpenAI** uses an OpenAI key for GPT Live Transcribe and an [OpenRouter](https://openrouter.ai) key for saved recordings. You can change the live delay and saved recording model. OpenAI also lets you attach text from a screenshot during dictation.
+- **OpenAI** uses an OpenAI key for GPT Live Transcribe and an [OpenRouter](https://openrouter.ai) key for saved recordings. OpenAI also lets you attach text from a screenshot during dictation.
+
+With **Live transcription** enabled in **Settings › Dictation**, GPT Live Transcribe offers five **Delay** levels from Minimal to Extra High. Lower levels show words sooner. Higher levels give the model more speech to consider. Choose **Language hints › English & French** if you switch between them, or leave it on **Automatic** to let the model detect the languages. Changes apply to the next live recording. Gemini manages its own delay. Switching providers preserves your OpenAI settings. Saved audio and retries use the separate file model.
 
 Both options use **Settings › Dictation › Personal Dictionary**. Add one name or phrase per line with the spelling you want. The live service receives these hints as recording starts. Retry uses the dictionary and provider selected when you retry. Spelling hints can improve recognition without guaranteeing an exact match.
 

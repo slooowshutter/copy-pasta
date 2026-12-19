@@ -129,6 +129,7 @@ final class RealtimeTranscriptionServiceTests: XCTestCase {
             XCTAssertEqual(transcription["delay"] as? String, delay.rawValue)
             XCTAssertEqual(transcription["keywords"] as? [String], ["SuperSamuel"])
             XCTAssertNil(transcription["language"])
+            XCTAssertNil(transcription["languages"])
             XCTAssertTrue(input["turn_detection"] is NSNull)
         }
         XCTAssertEqual(RealtimeTranscriptionService.silenceDurationMilliseconds, 500)
@@ -195,9 +196,25 @@ final class RealtimeTranscriptionServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testContextUpdatePreservesDictionaryAndDelaySnapshot() async throws {
+    func testSessionUsesExpectedLanguageCodes() throws {
+        let cases: [(LiveLanguageHints, [String])] = [
+            (.english, ["en"]), (.french, ["fr"]), (.englishAndFrench, ["en", "fr"])
+        ]
+        for (hints, codes) in cases {
+            let event = RealtimeTranscriptionService.sessionUpdateEvent(
+                context: "", delay: .high, languageHints: hints
+            ) as NSDictionary
+            let settings = try XCTUnwrap(event.value(forKeyPath: "session.audio.input.transcription") as? NSDictionary)
+            XCTAssertEqual(settings["delay"] as? String, "high")
+            XCTAssertEqual(settings["languages"] as? [String], codes)
+            XCTAssertNil(settings["language"])
+        }
+    }
+
+    @MainActor
+    func testContextUpdatePreservesDictionaryDelayAndLanguages() async throws {
         let socket = FakeRealtimeSocket()
-        let service = RealtimeTranscriptionService(makeSocket: { _ in socket }) { _ in }
+        let service = RealtimeTranscriptionService(makeSocket: { _ in socket }, languageHints: .englishAndFrench) { _ in }
         defer { service.cancel() }
         try await service.start(apiKey: "test", transcriptionContext: "Instructions", delay: .low, keywords: ["SuperSamuel", "AC-42"])
         XCTAssertFalse(service.usesShortenedInstructions)
@@ -208,6 +225,7 @@ final class RealtimeTranscriptionServiceTests: XCTestCase {
         let input = try XCTUnwrap(audio["input"] as? [String: Any])
         let transcription = try XCTUnwrap(input["transcription"] as? [String: Any])
         XCTAssertEqual(transcription["delay"] as? String, "low")
+        XCTAssertEqual(transcription["languages"] as? [String], ["en", "fr"])
         XCTAssertEqual(transcription["keywords"] as? [String], ["SuperSamuel", "AC-42"])
         XCTAssertEqual(transcription["prompt"] as? String, "Instructions\nScreenshot: project AC-42")
         XCTAssertFalse(service.usesShortenedInstructions)
@@ -224,6 +242,7 @@ final class RealtimeTranscriptionServiceTests: XCTestCase {
         let updatedPrompt = try XCTUnwrap(updatedTranscription["prompt"] as? String)
         XCTAssertLessThanOrEqual(updatedPrompt.unicodeScalars.count, 1_024)
         XCTAssertEqual(updatedTranscription["delay"] as? String, "low")
+        XCTAssertEqual(updatedTranscription["languages"] as? [String], ["en", "fr"])
         XCTAssertEqual(updatedTranscription["keywords"] as? [String], ["SuperSamuel", "AC-42"])
         service.appendAudio(pcm(milliseconds: 100, amplitude: 0.1) + pcm(milliseconds: 500, amplitude: 0))
         try await waitUntil { socket.commits.count == 1 }

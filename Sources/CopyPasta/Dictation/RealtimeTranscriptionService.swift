@@ -175,6 +175,7 @@ final class RealtimeTranscriptionService {
     private static let maximumBufferedAudioBytes = 2 * 1_024 * 1_024
 
     private let makeSocket: (URLRequest) -> any RealtimeWebSocketConnection
+    private let languageHints: LiveLanguageHints
     private let onSnapshot: (String) -> Void
     private var socketTask: (any RealtimeWebSocketConnection)?
     private var receiveTask: Task<Void, Never>?
@@ -199,9 +200,11 @@ final class RealtimeTranscriptionService {
     init(
         urlSession: URLSession = .shared,
         makeSocket: ((URLRequest) -> any RealtimeWebSocketConnection)? = nil,
+        languageHints: LiveLanguageHints = .automatic,
         onSnapshot: @escaping (String) -> Void
     ) {
         self.makeSocket = makeSocket ?? { urlSession.webSocketTask(with: $0) }
+        self.languageHints = languageHints
         self.onSnapshot = onSnapshot
     }
 
@@ -314,14 +317,16 @@ final class RealtimeTranscriptionService {
         Self.sessionUpdateEvent(
             context: configuration.context,
             delay: configuration.delay,
-            keywords: configuration.keywords
+            keywords: configuration.keywords,
+            languageHints: languageHints
         )
     }
 
     static func sessionUpdateEvent(
-        context: String, delay: TranscriptionDelay = .xhigh, keywords: [String] = []
+        context: String, delay: TranscriptionDelay = .xhigh, keywords: [String] = [],
+        languageHints: LiveLanguageHints = .automatic
     ) -> [String: Any] {
-        let transcription: [String: Any] = [
+        var transcription: [String: Any] = [
             "model": transcriptionModel,
             "delay": delay.rawValue,
             "keywords": keywords,
@@ -330,6 +335,9 @@ final class RealtimeTranscriptionService {
                     .unicodeScalars.prefix(maximumContextCharacters)
             ))
         ]
+        if languageHints != .automatic {
+            transcription["languages"] = languageHints.codes
+        }
         return [
             "type": "session.update",
             "session": [

@@ -265,6 +265,8 @@ final class LiveDictationTests: XCTestCase {
             let run = try DictationRun(provider)
             defer { run.cleanUp() }
             run.settings.cleanupEnabled = true
+            run.settings.transcriptionDelay = .high
+            run.settings.liveLanguageHints = .englishAndFrench
             await run.controller.startRecording()
             let id = try XCTUnwrap(run.store.pendingSessions().first?.id)
             run.input.speak(frames: 24_000)
@@ -272,11 +274,14 @@ final class LiveDictationTests: XCTestCase {
             XCTAssertEqual(run.controller.liveState.transcriptText, "Bonjour Mar")
             // Changing the selection while speaking must not reroute any samples.
             run.settings.dictationProvider = provider == .gemini ? .openAI : .gemini
+            run.settings.transcriptionDelay = .minimal
+            run.settings.liveLanguageHints = .automatic
             run.controller.stopAndProcessRecording()
             try await run.waitUntilSettled()
 
             XCTAssertEqual(run.stream.key, provider == .gemini ? "google-key" : "openai-key")
             XCTAssertEqual(run.stream.keywords, ["Marc", "CopyPasta"])
+            XCTAssertEqual(run.stream.languageHints, provider == .openAI ? .englishAndFrench : .automatic)
             XCTAssertEqual(Double(run.stream.bytes), provider.sampleRate, accuracy: 10)
             XCTAssertTrue(run.stream.finished)
             XCTAssertEqual(run.controller.liveState.transcriptText, "Bonjour Marc.")
@@ -285,6 +290,7 @@ final class LiveDictationTests: XCTestCase {
             XCTAssertEqual(metadata.text, "Bonjour Marc.")
             XCTAssertEqual(metadata.workflow.transcriptSource, "live")
             XCTAssertEqual(metadata.workflow.transcriptionModel, provider.liveModel)
+            XCTAssertEqual(metadata.workflow.liveTranscriptionDelay, provider == .openAI ? "high" : nil)
             XCTAssertNil(metadata.workflow.cleanup)
             XCTAssertTrue(run.controller.pendingRecordingCards().isEmpty)
             let count = await run.files.keys.count
@@ -334,8 +340,9 @@ private final class DictationRun {
             ),
             recordingClock: { [clock, start] in start.addingTimeInterval(clock.elapsed) },
             microphonePermission: {}, clipboard: ClipboardService(pasteboard: board),
-            makeLiveSession: { [stream] selected, snapshot in
-                XCTAssertEqual(selected, provider)
+            makeLiveSession: { [stream] configuration, snapshot in
+                XCTAssertEqual(configuration.provider, provider)
+                stream.languageHints = configuration.languageHints
                 stream.snapshot = snapshot
                 return stream
             },
@@ -379,6 +386,7 @@ private final class TestStream: LiveTranscriptionSession {
     var usesShortenedInstructions = false
     var key = ""
     var keywords = [String]()
+    var languageHints: LiveLanguageHints?
     var bytes = 0
     var finished = false
     var cancelled = false

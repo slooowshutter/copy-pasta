@@ -279,6 +279,7 @@ private struct DictationPane: View {
     private let hasOpenRouterKey: Bool
     private let hasGeminiKey: Bool
     @State private var delay: TranscriptionDelay
+    @State private var languageHints: LiveLanguageHints
     @State private var transcriptionModel: String
     @State private var cleanupEnabled: Bool
     @State private var cleanupModel: String
@@ -299,6 +300,7 @@ private struct DictationPane: View {
         hasOpenRouterKey = store.hasOpenRouterAPIKey
         hasGeminiKey = store.hasGeminiAPIKey
         _delay = State(initialValue: store.transcriptionDelay)
+        _languageHints = State(initialValue: store.liveLanguageHints)
         _transcriptionModel = State(initialValue: store.transcriptionModel)
         _cleanupEnabled = State(initialValue: store.cleanupEnabled)
         _cleanupModel = State(initialValue: store.cleanupModel)
@@ -386,6 +388,7 @@ private struct DictationPane: View {
         .onChange(of: provider) { store.dictationProvider = provider }
         .onChange(of: realtimeEnabled) { store.realtimeTranscriptionEnabled = realtimeEnabled }
         .onChange(of: delay) { store.transcriptionDelay = delay }
+        .onChange(of: languageHints) { store.liveLanguageHints = languageHints }
         .onChange(of: transcriptionModel) { store.transcriptionModel = transcriptionModel }
         .onChange(of: cleanupEnabled) { store.cleanupEnabled = cleanupEnabled }
         .onChange(of: cleanupModel) { store.cleanupModel = cleanupModel }
@@ -423,15 +426,27 @@ private struct DictationPane: View {
                     SettingRow(title: "Live model") {
                         Text(provider.liveModel).foregroundStyle(.secondary)
                     }
-                    if provider == .openAI {
-                        RowDivider()
-                        SettingRow(title: "Delay") {
-                            Picker("Delay", selection: $delay) {
-                                ForEach(TranscriptionDelay.allCases, id: \.self) { Text($0.title).tag($0) }
+                    RowDivider()
+                    SettingRow(title: "Delay") {
+                        if provider.liveDelays.isEmpty {
+                            Text("Automatic").foregroundStyle(.secondary)
+                        } else {
+                            Picker("Live delay", selection: $delay) {
+                                ForEach(provider.liveDelays, id: \.self) { Text($0.title).tag($0) }
                             }
                             .labelsHidden()
                             .pickerStyle(.segmented)
                             .fixedSize()
+                        }
+                    }
+                    if provider == .openAI {
+                        RowDivider()
+                        SettingRow(title: "Language hints") {
+                            Picker("Language hints", selection: $languageHints) {
+                                ForEach(LiveLanguageHints.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }
+                            .labelsHidden()
+                            .frame(width: 170)
                         }
                     }
                 }
@@ -453,12 +468,12 @@ private struct DictationPane: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if realtimeEnabled {
-                footnote("CopyPasta sends microphone audio to \(provider.title) as you speak. When you finish, it \(autoPaste ? "pastes" : "copies") the completed live text. If that fails, choose Retry to send the saved recording.")
+                footnote("CopyPasta streams audio to \(provider.title) as you speak and \(autoPaste ? "pastes" : "copies") the final text when you stop. Retry sends the saved recording to \(provider == .openAI ? "OpenRouter" : provider.title).")
                 if provider == .gemini {
                     footnote("Gemini Live runs for up to 10 minutes. Longer recordings stay on your Mac for Retry.")
                 }
                 if provider == .openAI {
-                    footnote("Higher delay gives the live model more context. Retry uses a speech-to-text model through OpenRouter.")
+                    footnote("Higher delay gives the model more context before showing words. Choose English & French if you switch between them.")
                 }
             } else {
                 footnote("When you finish or retry, CopyPasta sends the saved recording to \(provider == .openAI ? "OpenRouter" : provider.title) for transcription.")
@@ -575,7 +590,12 @@ extension SettingsView {
         store.openRouterAPIKey = "sk-or-v1-0000000000000000"
         store.geminiAPIKey = "sample-gemini-key"
         store.cleanupEnabled = true
-        store.transcriptionDelay = .minimal
+        if CommandLine.arguments.contains("--openai") {
+            store.openAIAPIKey = "sample-openai-key"
+            store.dictationProvider = .openAI
+            store.transcriptionDelay = .high
+            store.liveLanguageHints = .englishAndFrench
+        }
         try? store.setPersonalDictionary(["Claude Code", "Conductor", "tryblend.ai", "Vercel"])
         defaults.set(true, forKey: SuperSamuelImport.audioLeftBehindKey)
 
