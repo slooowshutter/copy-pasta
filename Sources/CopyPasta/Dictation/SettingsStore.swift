@@ -14,7 +14,29 @@ enum TranscriptionDelay: String, CaseIterable, Codable {
         case .low: return "Low"
         case .medium: return "Medium"
         case .high: return "High"
-        case .xhigh: return "X-high"
+        case .xhigh: return "Extra High"
+        }
+    }
+}
+
+enum LiveLanguageHints: String, CaseIterable {
+    case automatic, english, french, englishAndFrench
+
+    var title: String {
+        switch self {
+        case .automatic: return "Automatic"
+        case .english: return "English"
+        case .french: return "French"
+        case .englishAndFrench: return "English & French"
+        }
+    }
+
+    var codes: [String] {
+        switch self {
+        case .automatic: return []
+        case .english: return ["en"]
+        case .french: return ["fr"]
+        case .englishAndFrench: return ["en", "fr"]
         }
     }
 }
@@ -66,6 +88,7 @@ final class SettingsStore {
         static let dictationProvider = prefix + "provider"
         static let realtimeTranscriptionEnabled = prefix + "realtimeTranscriptionEnabled"
         static let transcriptionDelay = prefix + "realtimeTranscriptionDelay"
+        static let liveLanguageHints = prefix + "openAILiveLanguageHints"
         static let personalDictionary = prefix + "personalDictionary"
         static let legacyOpenRouterAPIKey = prefix + "openRouterAPIKey"
         static let transcriptionModel = prefix + "openRouterTranscriptionModel"
@@ -178,6 +201,11 @@ final class SettingsStore {
                 ?? .xhigh
         }
         set { defaults.set(newValue.rawValue, forKey: Keys.transcriptionDelay) }
+    }
+
+    var liveLanguageHints: LiveLanguageHints {
+        get { LiveLanguageHints(rawValue: defaults.string(forKey: Keys.liveLanguageHints) ?? "") ?? .automatic }
+        set { defaults.set(newValue.rawValue, forKey: Keys.liveLanguageHints) }
     }
 
     var personalDictionary: [String] {

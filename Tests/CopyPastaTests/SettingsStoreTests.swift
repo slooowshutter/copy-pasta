@@ -221,6 +221,37 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(settings.transcriptionDelay, .xhigh)
     }
 
+    func testOpenAILiveSettingsSurviveProviderChangesAndStayOffForFiles() {
+        let fixture = TestSettings()
+        defer { fixture.tearDown() }
+        let settings = fixture.makeStore()
+        XCTAssertEqual(settings.liveLanguageHints, .automatic)
+        XCTAssertEqual(DictationProvider.openAI.liveDelays, [.minimal, .low, .medium, .high, .xhigh])
+        XCTAssertTrue(DictationProvider.gemini.liveDelays.isEmpty)
+        settings.transcriptionDelay = .high
+        for hints in LiveLanguageHints.allCases {
+            settings.liveLanguageHints = hints
+            XCTAssertEqual(fixture.makeStore().liveLanguageHints, hints)
+        }
+        settings.liveLanguageHints = .englishAndFrench
+        settings.dictationProvider = .gemini
+        let gemini = RecordingConfiguration(settings: settings)
+        XCTAssertNil(gemini.liveDelay)
+        XCTAssertEqual(gemini.languageHints, .automatic)
+
+        settings.dictationProvider = .openAI
+        let live = RecordingConfiguration(settings: fixture.makeStore())
+        XCTAssertEqual(live.liveDelay, "high")
+        XCTAssertEqual(live.languageHints, .englishAndFrench)
+        let retry = RecordingConfiguration(settings: settings, retry: true)
+        XCTAssertNil(retry.liveDelay)
+        XCTAssertEqual(retry.languageHints, .automatic)
+        settings.realtimeTranscriptionEnabled = false
+        XCTAssertEqual(RecordingConfiguration(settings: settings).languageHints, .automatic)
+        fixture.defaults.set("unknown", forKey: SettingsStore.Keys.liveLanguageHints)
+        XCTAssertEqual(settings.liveLanguageHints, .automatic)
+    }
+
     func testDictionaryNormalizesAndRejectsInvalidEditsWithoutLosingSavedTerms() throws {
         let fixture = TestSettings()
         defer { fixture.tearDown() }

@@ -21,6 +21,13 @@ enum DictationProvider: String, CaseIterable, Identifiable {
         }
     }
 
+    var liveDelays: [TranscriptionDelay] {
+        switch self {
+        case .openAI: return TranscriptionDelay.allCases
+        case .gemini: return []
+        }
+    }
+
     var defaultFileModel: String {
         switch self {
         case .gemini: return "gemini-transcribe-1"
@@ -84,10 +91,12 @@ extension DictationProvider {
     }
 
     @MainActor
-    func makeLiveSession(onSnapshot: @escaping (String) -> Void) -> any LiveTranscriptionSession {
+    func makeLiveSession(
+        languageHints: LiveLanguageHints = .automatic, onSnapshot: @escaping (String) -> Void
+    ) -> any LiveTranscriptionSession {
         switch self {
         case .gemini: return GeminiLiveTranscriptionService(model: liveModel, onSnapshot: onSnapshot)
-        case .openAI: return RealtimeTranscriptionService(onSnapshot: onSnapshot)
+        case .openAI: return RealtimeTranscriptionService(languageHints: languageHints, onSnapshot: onSnapshot)
         }
     }
 
@@ -107,9 +116,10 @@ struct RecordingConfiguration {
     let model: String
     let vocabulary: [String]
     let delay: TranscriptionDelay
+    let languageHints: LiveLanguageHints
     let cleanup: TranscriptCleanupConfiguration?
 
-    var liveDelay: String? { live && provider == .openAI ? delay.rawValue : nil }
+    var liveDelay: String? { live && provider.liveDelays.contains(delay) ? delay.rawValue : nil }
 
     @MainActor
     init(settings: SettingsStore, retry: Bool = false) {
@@ -119,6 +129,7 @@ struct RecordingConfiguration {
         model = provider == .openAI ? settings.transcriptionModel : provider.defaultFileModel
         vocabulary = settings.personalDictionary
         delay = settings.transcriptionDelay
+        languageHints = live && provider == .openAI ? settings.liveLanguageHints : .automatic
         cleanup = liveEnabled ? nil : settings.cleanupConfiguration
     }
 }
