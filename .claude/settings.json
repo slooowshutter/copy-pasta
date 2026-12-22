@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if grep -qE 'Application.{1,5}Support(/CopyPasta|.*CopyPasta/copypasta[.])'; then echo \"That folder is the owner's real clipboard history, and it's private (AGENTS.md). Use sample data or CopyPasta Dev. Only writing about it? Use the Write or Edit tool.\" >&2; exit 2; fi"
+            "command": "if jq .tool_input.command | sed -E 's#(Sources|Tests|debug|dist|Applications)/CopyPasta##g' | grep -qE 'Application.{1,5}Support.*CopyPasta|CopyPasta.*Application.{1,5}Support'; then echo \"That folder is the owner's real clipboard history, and it's private (AGENTS.md). Use sample data or CopyPasta Dev. Only writing about it? Use the Write or Edit tool.\" >&2; exit 2; fi"
           }
         ]
       }
