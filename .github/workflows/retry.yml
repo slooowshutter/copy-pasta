@@ -10,6 +10,7 @@ on:
 
 permissions:
   actions: write
+  contents: read # the branch's last commit
 
 jobs:
   retry:
@@ -20,10 +21,17 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          BRANCH_REPO: ${{ github.event.workflow_run.head_repository.full_name }} # a fork's, for its PR
         run: |
           # A lost job ends as cancelled, without ever having had a runner.
           LOST="$(gh api "$RUN/jobs" --jq '[.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "")] | length')"
           if [ "$LOST" -eq 0 ]; then echo "::notice::A real failure: not retried"; exit 0; fi
+          # A newer commit has a run of its own, which covers this one's changes. This one would only
+          # take a Mac from it.
+          LATEST="$(gh api -X GET "repos/$BRANCH_REPO/commits" -f sha="$BRANCH" -f per_page=1 --jq '.[0].sha' || true)"
+          if [ "$LATEST" != "$COMMIT" ]; then echo "::notice::No longer the branch's last commit: not retried"; exit 0; fi
           # The whole run, not only its failed job: a release then works out its version again.
           gh api -X POST "$RUN/rerun"
           echo "::notice::No runner for $LOST job(s): started again"
