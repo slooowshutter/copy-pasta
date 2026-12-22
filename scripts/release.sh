@@ -148,7 +148,7 @@ if [[ -n "$DEVELOPER_ID" ]]; then
     grep -q '^Timestamp=' <<<"$INFO" || die "no secure timestamp"
     # The default designated requirement names the team, so macOS keeps CopyPasta's privacy
     # permissions across updates without trusting any other app with the same identifier.
-    codesign -d -r- "$APP" 2>&1 | grep -q 'certificate leaf\[subject.OU\]' || die "the designated requirement doesn't pin the team"
+    grep -q 'certificate leaf\[subject.OU\]' <<<"$(codesign -d -r- "$APP" 2>&1)" || die "the designated requirement doesn't pin the team"
 fi
 
 # --- Notarize ----------------------------------------------------------------------------------

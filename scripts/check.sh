@@ -24,7 +24,7 @@ mkdir -p "$BUILD"
 touch "$BUILD/started"
 
 shellcheck build.sh scripts/*.sh
-actionlint
+actionlint -ignore SC2337 # it's about pipefail, which GitHub's shell for these steps doesn't set
 swift --version
 swift build --build-tests --scratch-path "$BUILD"
 swift test --skip-build --scratch-path "$BUILD"
