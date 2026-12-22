@@ -15,7 +15,7 @@ enum PasteImport {
     }
 
     static func run() -> Int32 {
-        let others = NSRunningApplication.runningApplications(withBundleIdentifier: "com.marclamy.copypasta")
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: AppIdentity.id)
             .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
         guard others.isEmpty else {
             print("Quit CopyPasta first (menu bar icon › Quit CopyPasta), then run this again.")

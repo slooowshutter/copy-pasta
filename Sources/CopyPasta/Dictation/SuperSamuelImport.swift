@@ -1,19 +1,10 @@
 import Foundation
 
-/// Where dictation keeps its data: ~/Library/Application Support/CopyPasta/Dictation, with
-/// `Recordings` (unsent recordings) and `Transcript History` inside.
+/// Where dictation keeps its data: ~/Library/Application Support/CopyPasta/Dictation in the
+/// installed app, with `Recordings` (unsent recordings) and `Transcript History` inside.
 enum DictationStorage {
-    static let folder = "CopyPasta/Dictation"
-
     static var root: URL {
-        applicationSupport.appendingPathComponent(folder, isDirectory: true)
-    }
-
-    static var applicationSupport: URL {
-        let fileManager = FileManager.default
-        return fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support", isDirectory: true)
+        AppIdentity.dataFolder.appendingPathComponent("Dictation", isDirectory: true)
     }
 }
 
@@ -24,8 +15,10 @@ enum DictationStorage {
 enum SuperSamuelImport {
     static let bundleID = "com.supersamuel.app"
 
+    /// Next to CopyPasta's folder, so a dev build looks for it next to its own and never finds
+    /// the real one, with its API keys.
     static var supportDirectory: URL {
-        DictationStorage.applicationSupport.appendingPathComponent("SuperSamuel", isDirectory: true)
+        AppIdentity.dataFolder.deletingLastPathComponent().appendingPathComponent("SuperSamuel", isDirectory: true)
     }
 
     /// Over this much data (as Finder counts: 1 GB = 10⁹ bytes), the audio of past
@@ -33,7 +26,8 @@ enum SuperSamuelImport {
     /// Only where copying means copying: on APFS (any Mac's own disk) a copy is a clone,
     /// instant and taking no space, so everything comes over, audio included.
     static var audioLimit: Int64 {
-        let volume = try? DictationStorage.applicationSupport.resourceValues(forKeys: [.volumeSupportsFileCloningKey])
+        let volume = try? AppIdentity.dataFolder.deletingLastPathComponent()
+            .resourceValues(forKeys: [.volumeSupportsFileCloningKey])
         return volume?.volumeSupportsFileCloning == true ? .max : 1_000_000_000
     }
 
@@ -61,7 +55,7 @@ enum SuperSamuelImport {
     private static let audioExtensions: Set<String> = ["m4a", "wav"]
 
     static func run() {
-        guard Bundle.main.bundleIdentifier == "com.marclamy.copypasta",
+        guard Bundle.main.bundleIdentifier == AppIdentity.installed,
               let domain = Bundle.main.bundleIdentifier else { return }
         let defaults = UserDefaults.standard
         copySettings(from: defaults.persistentDomain(forName: bundleID), into: defaults, domain: domain)

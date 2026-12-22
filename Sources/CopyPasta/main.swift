@@ -12,9 +12,10 @@ if CommandLine.arguments.dropFirst().first == "benchmark" {
 }
 
 // `CopyPasta --toggle` opens/closes the running instance's drawer. Debug builds also have
-// `--snapshot` / `--settings`, which render the drawer / Settings to PNGs in CopyPasta's
-// private Application Support folder. Those stay out of release builds: any process can
-// post these notifications, and a snapshot is a picture of the clipboard history.
+// `--snapshot` / `--settings`, which render the drawer / Settings to PNGs in the running app's
+// data folder. Those stay out of release builds: any process can post these notifications,
+// and a snapshot is a picture of the clipboard history. A dev build only reaches a dev build:
+// it never opens the installed app's drawer.
 #if DEBUG
 let remoteHooks = [("--toggle", "toggle"), ("--snapshot", "snapshot"), ("--settings", "settings")]
 #else
@@ -34,7 +35,7 @@ for (arg, name) in remoteHooks where CommandLine.arguments.contains(arg) {
         info["select"] = CommandLine.arguments[i + 1]
     }
     DistributedNotificationCenter.default().postNotificationName(
-        Notification.Name("com.marclamy.copypasta.\(name)"),
+        Notification.Name("\(AppIdentity.id).\(name)"),
         object: nil, userInfo: info, deliverImmediately: true
     )
     exit(0)
@@ -148,7 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.marclamy.copypasta.toggle"),
+            forName: Notification.Name("\(AppIdentity.id).toggle"),
             object: nil, queue: .main
         ) { [weak self] _ in
             self?.panelController.toggle()
@@ -156,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         #if DEBUG
         DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.marclamy.copypasta.snapshot"),
+            forName: Notification.Name("\(AppIdentity.id).snapshot"),
             object: nil, queue: .main
         ) { [weak self] note in
             // Optional board name in userInfo lets the dev loop snapshot a specific tab.
@@ -178,9 +179,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         // Dev loop: `CopyPasta --settings` opens Settings and renders it to
-        // copypasta-settings.png in Application Support (same trick as --snapshot).
+        // copypasta-settings.png in the data folder (same trick as --snapshot).
         DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.marclamy.copypasta.settings"),
+            forName: Notification.Name("\(AppIdentity.id).settings"),
             object: nil, queue: .main
         ) { [weak self] _ in
             self?.openSettings()
@@ -218,8 +219,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setupStatusItem() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let item = NSStatusBar.system.statusItem(
+            withLength: AppIdentity.isDevApp ? NSStatusItem.variableLength : NSStatusItem.squareLength)
         statusItem = item
+        if AppIdentity.isDevApp { item.button?.title = "Dev" } // tells it from the installed app's icon
         refreshStatusIcon()
 
         let menu = NSMenu()

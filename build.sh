@@ -1,9 +1,14 @@
 #!/bin/bash
-# Build CopyPasta.app from the Swift package. Usage: ./build.sh [run|install]
-#   run      relaunch the freshly built dist/CopyPasta.app
-#   install  copy it to /Applications (where Spotlight and Raycast find it) and launch it
+# Build CopyPasta from the Swift package. Usage: ./build.sh [run|install]
+#   (none)   build dist/CopyPasta Dev.app, to try a branch. It runs beside the CopyPasta you use
+#            and never opens your history: its own is in .context/data, and its settings,
+#            permissions and shortcuts (⌃⇧⌘V, ⌃⌥⇧⌘Space) are its own too
+#   run      the same, and relaunch it
+#   install  build dist/CopyPasta.app, copy it to /Applications (where Spotlight and Raycast
+#            find it) and launch it, on your history. Only what's on main
 #
 # Optional environment (scripts/release.sh sets most of these for release builds):
+#   COPYPASTA_RELEASE=1            build dist/CopyPasta.app, as install does, and nothing more
 #   COPYPASTA_SIGN_IDENTITY        certificate to sign with (default: your Developer ID, else Apple Development, else ad-hoc)
 #   COPYPASTA_VERSION              CFBundleShortVersionString (default: the latest vX.Y.Z tag's,
 #                                  else Info.plist's)
@@ -15,6 +20,23 @@
 #   COPYPASTA_SPARKLE_PUBLIC_KEY   the SUPublicEDKey to build in, instead of Info.plist's
 set -euo pipefail
 cd "$(dirname "$0")"
+
+# Which app: Sources/CopyPasta/AppIdentity.swift goes by the identifier to choose the data folder.
+# `run` launches what it builds, so it's always the Dev one.
+NAME="CopyPasta Dev" ID="com.marclamy.copypasta.dev"
+if [[ "${1:-}" == "install" || ( "${COPYPASTA_RELEASE:-}" == 1 && "${1:-}" != "run" ) ]]; then
+    NAME="CopyPasta" ID="com.marclamy.copypasta"
+fi
+# A branch's change to the database couldn't be undone in your history, so install only takes
+# what's on main. (Not in git, as in a source download: nothing to compare.)
+if [[ "${1:-}" == "install" ]] && git rev-parse --git-dir >/dev/null 2>&1; then
+    CHANGES="$(git status --porcelain -- Sources Resources Package.swift Package.resolved Info.plist CopyPasta.entitlements build.sh)"
+    if [[ -n "$CHANGES" ]] || ! git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+        echo "error: install opens your real history, so it only builds what's on main, and this isn't." >&2
+        echo "       Try it with ./build.sh run: that one has a history of its own." >&2
+        exit 1
+    fi
+fi
 
 ARCHS=()
 [[ "${COPYPASTA_UNIVERSAL:-}" == 1 ]] && ARCHS=(--arch arm64 --arch x86_64)
@@ -32,16 +54,25 @@ fi
 VERSION="${COPYPASTA_VERSION:-$(plist_value CFBundleShortVersionString)}"
 BUILD="${COPYPASTA_BUILD:-$(git rev-list --count HEAD 2>/dev/null || plist_value CFBundleVersion)}"
 
-APP="dist/CopyPasta.app"
+APP="dist/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
-cp "$BIN/CopyPasta" "$APP/Contents/MacOS/CopyPasta"
+cp "$BIN/CopyPasta" "$APP/Contents/MacOS/$NAME"
 cp Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns" # scripts/make_icon.sh makes it
 PLIST="$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $BUILD" "$PLIST"
+if [[ "$NAME" != "CopyPasta" ]]; then
+    for key in CFBundleName CFBundleDisplayName CFBundleExecutable; do plutil -replace "$key" -string "$NAME" "$PLIST"; done
+    plutil -replace CFBundleIdentifier -string "$ID" "$PLIST"
+    # Its data folder, however it's launched. (Without this, it starts with an empty one each time.)
+    plutil -insert LSEnvironment -dictionary "$PLIST"
+    plutil -insert LSEnvironment.COPYPASTA_DATA_DIR -string "$PWD/.context/data" "$PLIST"
+    # Without the key it doesn't update itself: an update would put the release in its place.
+    plutil -remove SUPublicEDKey "$PLIST"
+fi
 if [[ -n "${COPYPASTA_SPARKLE_PUBLIC_KEY:-}" ]]; then
-    /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $COPYPASTA_SPARKLE_PUBLIC_KEY" "$PLIST"
+    plutil -replace SUPublicEDKey -string "$COPYPASTA_SPARKLE_PUBLIC_KEY" "$PLIST"
 fi
 
 # Sparkle (self-updates), where the binary's rpath @executable_path/../Frameworks finds it.
@@ -79,7 +110,7 @@ fi
 "${SIGN[@]}" "$SPARKLE/Versions/B/Autoupdate"
 "${SIGN[@]}" "$SPARKLE/Versions/B/Updater.app"
 "${SIGN[@]}" "$SPARKLE"
-"${SIGN[@]}" --identifier com.marclamy.copypasta --entitlements CopyPasta.entitlements "$APP"
+"${SIGN[@]}" --identifier "$ID" --entitlements CopyPasta.entitlements "$APP"
 codesign --verify --deep --strict "$APP"
 
 echo "Built $APP ($VERSION, build $BUILD)"
@@ -89,10 +120,10 @@ if [[ "$IDENTITY" == "-" ]]; then
 fi
 
 if [[ "${1:-}" == "run" ]]; then
-    pkill -x CopyPasta 2>/dev/null || true
+    pkill -x "$NAME" 2>/dev/null || true # the last one, not the CopyPasta you use
     sleep 0.3
-    open "$APP"
-    echo "Launched"
+    open -g "$APP"
+    echo "Launched $NAME: ⌃⇧⌘V, or the menu bar icon that says Dev. The CopyPasta you use is still running."
 fi
 
 if [[ "${1:-}" == "install" ]]; then

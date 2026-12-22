@@ -13,8 +13,7 @@ final class CredentialStore {
     init(
         service: String = Bundle.main.bundleIdentifier ?? "com.marclamy.copypasta",
         account: String = "openrouter-api-key",
-        localDirectory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("CopyPasta/Credentials", isDirectory: true)
+        localDirectory: URL = AppIdentity.dataFolder.appendingPathComponent("Credentials", isDirectory: true)
     ) {
         self.service = service
         self.account = account

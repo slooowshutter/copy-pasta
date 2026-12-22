@@ -83,11 +83,13 @@ enum ShortcutAction: String, CaseIterable {
     }
 
     var defaultShortcut: Shortcut {
+        // CopyPasta Dev adds ⌃: the installed app beside it holds the usual ones.
+        let dev = AppIdentity.isDevApp ? controlKey : 0
         switch self {
         case .activate:
-            return Shortcut(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey | shiftKey), label: "V")
+            return Shortcut(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey | shiftKey | dev), label: "V")
         case .dictation: // ⌥Space is left to SuperSamuel while it's still installed
-            return Shortcut(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey | shiftKey | cmdKey), label: "Space")
+            return Shortcut(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey | shiftKey | cmdKey | dev), label: "Space")
         }
     }
 }

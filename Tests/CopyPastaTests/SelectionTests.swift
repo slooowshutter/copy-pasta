@@ -21,7 +21,7 @@ final class SelectionTests: XCTestCase {
     }
 
     /// ⌘T names the whole selection, typed on the cursor's card; right-clicking a card
-    /// outside the selection names just that one. (Only cancels: saving writes the real DB.)
+    /// outside the selection names just that one. (Only cancels: nothing is saved.)
     func testTitlingTakesTheSelectionAndItsSharedTitle() {
         let ctrl = PanelController(watcher: ClipboardWatcher())
         let state = ctrl.state
