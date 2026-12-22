@@ -154,7 +154,7 @@ CopyPasta --settings    # debug builds: open Settings and render it to copypasta
 
 **CopyPasta Dev** is a separate app, so a branch can't touch your history. It runs beside the CopyPasta you use (its menu bar icon says Dev), and has its own history, in `.context/data`, settings, API keys, permissions and shortcuts (`⌃⇧⌘V` and `⌃⌥⇧⌘Space`). It starts empty, and records what you copy while it runs. If you give it Accessibility access too, both apps answer Copy Tricks: turn them off in one.
 
-Only the app in a release, or from `./build.sh install`, opens `~/Library/Application Support/CopyPasta`. `install` refuses anything that isn't on `main`, because a change to the database couldn't be undone there. Tests and debug builds use a throwaway folder, or the one in `COPYPASTA_DATA_DIR`.
+Only the app in a release, or from `./build.sh install`, opens `~/Library/Application Support/CopyPasta`. `install` refuses anything that isn't on `main`, because a change to the database couldn't be undone there. Tests and debug builds use a throwaway folder, or the one in `COPYPASTA_DATA_DIR`, and stop if that's the real one.
 
 Debug builds can also render the cards and the drawer to PNGs without showing anything on screen (sample data, not your history), and run the self-checks. The screenshots in `docs/images` come from these:
 
@@ -187,11 +187,11 @@ The app icon is `Resources/AppIcon.svg`; `scripts/make_icon.sh` renders it into 
 
 Every push to `main` publishes an update: merge a PR and installed copies pick it up within a day. Before that, the [CI workflow](.github/workflows/ci.yml) runs `scripts/check.sh` on the PR.
 
-The [Release workflow](.github/workflows/release.yml) picks the next version (the last release's `X.Y.Z+1`), runs the tests, builds the app for Apple silicon and Intel, signs it with Developer ID, notarizes it, packs it in a notarized `CopyPasta.dmg`, writes the Sparkle feed (`appcast.xml`), publishes the GitHub release `vX.Y.Z` with both, and updates the Homebrew cask. The release notes, on GitHub and in the update alert, are the `feat:`, `fix:` and `perf:` PR titles since the last release, so write those for users. A push that changes nothing in the app (only docs, tests, CI or `dictation/`) publishes nothing. The build number, which updates compare, is the commit count on `main`.
+The [Release workflow](.github/workflows/release.yml) picks the next version (the last release's `X.Y.Z+1`), runs the tests, builds the app for Apple silicon and Intel, signs it with Developer ID, notarizes it, packs it in a notarized `CopyPasta.dmg`, writes the Sparkle feed (`appcast.xml`), publishes the GitHub release `vX.Y.Z` with both, and updates the Homebrew cask. The release notes, on GitHub and in the update alert, are the `feat:`, `fix:` and `perf:` PR titles since the last release, so write those for users. A push that changes nothing in the app publishes nothing: only docs, tests, `dictation/`, `packaging/`, `.gitignore`, CI (`scripts/check.sh` too), or Claude's settings and `scripts/stop-hook.sh`. The build number, which updates compare, is the commit count on `main`.
 
 For a minor or major version, set `CFBundleShortVersionString` in `Info.plist` to it (say `0.2.0`) in the PR: the merge releases that version, and later pushes `0.2.1`, `0.2.2`…
 
-The app reads its feed from `…/releases/latest/download/appcast.xml`, which GitHub always serves from the newest release: no server to run. The workflow publishes a release only once both files are on it. Sometimes GitHub has no free Mac for a run: the [Retry workflow](.github/workflows/retry.yml) starts it again, up to five times. If a run fails for another reason, fix it, or re-run it from the Actions tab or with `gh run rerun`; the next push releases its changes anyway.
+The app reads its feed from `…/releases/latest/download/appcast.xml`, which GitHub always serves from the newest release: no server to run. The workflow publishes a release only once both files are on it. Sometimes GitHub has no free Mac for a run: the [Retry workflow](.github/workflows/retry.yml) starts it again, up to five times, unless a newer commit has a run of its own. If a run fails for another reason, fix it, or re-run it from the Actions tab or with `gh run rerun`; the next push releases its changes anyway.
 
 `scripts/release.sh` does the same build locally, into `dist/` (`--help` lists its settings). Without a Developer ID certificate it makes an ad-hoc signed, un-notarized DMG, for testing only. That app is the release, so it opens your real history.
 
