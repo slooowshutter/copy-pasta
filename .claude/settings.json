@@ -1,6 +1,17 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if grep -qE 'Application.{1,5}Support(/CopyPasta|.*CopyPasta/copypasta[.])'; then echo \"That folder is the owner's real clipboard history, and it's private (AGENTS.md). Use sample data or CopyPasta Dev. Only writing about it? Use the Write or Edit tool.\" >&2; exit 2; fi"
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
@@ -22,9 +33,7 @@
       "Bash(gh release create*)",
       "Bash(gh release edit*)",
       "Bash(gh release upload*)",
-      "Bash(gh release delete*)",
-      "Bash(git reset --hard*)",
-      "Bash(git clean*)"
+      "Bash(gh release delete*)"
     ]
   }
 }
