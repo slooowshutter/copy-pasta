@@ -21,4 +21,4 @@ swift build
 
 `--render-cards`, `--render-recordings`, `--render-tricks` and `--render-settings` work the same way. These PNGs are also the proof to put in a PR. This repo is public, and a screenshot of a running CopyPasta shows what the owner copied.
 
-To click through it, `./build.sh run` starts **CopyPasta Dev** beside the CopyPasta the owner uses, with its own history, settings and shortcuts. The owner's history, in `~/Library/Application Support/CopyPasta`, is private: leave it closed. `dist/CopyPasta.app`, which `scripts/release.sh` builds, is the release and opens it, so check that app without launching it.
+To click through it, `./build.sh run` starts **CopyPasta Dev** beside the CopyPasta the owner uses, with its own history, settings and shortcuts. It records what the owner copies, so quit it when you're done: `pkill -x "CopyPasta Dev"`. The owner's history, in `~/Library/Application Support/CopyPasta`, is private: leave it closed. `dist/CopyPasta.app`, which `scripts/release.sh` builds, is the release and opens it, so check that app without launching it.

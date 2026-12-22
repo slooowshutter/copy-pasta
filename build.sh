@@ -66,6 +66,8 @@ if [[ "$NAME" != "CopyPasta" ]]; then
     for key in CFBundleName CFBundleDisplayName CFBundleExecutable; do plutil -replace "$key" -string "$NAME" "$PLIST"; done
     plutil -replace CFBundleIdentifier -string "$ID" "$PLIST"
     # Its data folder, however it's launched. (Without this, it starts with an empty one each time.)
+    # Yours alone, as in Application Support: it records what you copy.
+    mkdir -p .context/data && chmod 700 .context/data
     plutil -insert LSEnvironment -dictionary "$PLIST"
     plutil -insert LSEnvironment.COPYPASTA_DATA_DIR -string "$PWD/.context/data" "$PLIST"
     # Without the key it doesn't update itself: an update would put the release in its place.
