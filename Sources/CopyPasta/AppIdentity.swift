@@ -26,18 +26,26 @@ enum AppIdentity {
     static let isDevApp = Bundle.main.bundleIdentifier == dev
 
     /// The one folder everything is saved in: history, images, log, API keys, dictations.
-    static let dataFolder = dataFolder(for: id, environment: ProcessInfo.processInfo.environment)
+    static let dataFolder: URL = {
+        if let folder = dataFolder(for: id, environment: ProcessInfo.processInfo.environment) { return folder }
+        FileHandle.standardError.write(Data("error: COPYPASTA_DATA_DIR is the installed CopyPasta's folder. Only that app opens it.\n".utf8))
+        exit(1)
+    }()
 
-    static func dataFolder(for id: String, environment: [String: String]) -> URL {
+    static let installedFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("CopyPasta", isDirectory: true)
+
+    /// Nil for a dev build that COPYPASTA_DATA_DIR sends to the installed app's folder.
+    static func dataFolder(for id: String, environment: [String: String], installedFolder: URL = installedFolder) -> URL? {
         // Whatever COPYPASTA_DATA_DIR says: `open` passes on the variables of the shell it's run in.
-        if id == installed {
-            return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("CopyPasta", isDirectory: true)
+        if id == installed { return installedFolder }
+        guard let path = environment["COPYPASTA_DATA_DIR"], !path.isEmpty else {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("CopyPasta-\(UUID().uuidString)", isDirectory: true)
         }
-        if let path = environment["COPYPASTA_DATA_DIR"], !path.isEmpty {
-            return URL(fileURLWithPath: path, isDirectory: true)
-        }
-        return FileManager.default.temporaryDirectory
-            .appendingPathComponent("CopyPasta-\(UUID().uuidString)", isDirectory: true)
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        // Resolved, it's the same path through a symlink or in other capitals.
+        let theirs = installedFolder.resolvingSymlinksInPath().path + "/"
+        return (folder.resolvingSymlinksInPath().path + "/").hasPrefix(theirs) ? nil : folder
     }
 }
