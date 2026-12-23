@@ -49,7 +49,7 @@ enum DevPreview {
         NSApplication.shared.setActivationPolicy(.prohibited)   // no Dock icon, no focus
         let ctrl = PanelController(watcher: ClipboardWatcher())
         let state = DrawerState()
-        // `--real`: your own latest history instead of the samples (the PNG then shows it).
+        // `--real`: the history in COPYPASTA_DATA_DIR (never the installed app's) instead of the samples.
         state.items = CommandLine.arguments.contains("--real")
             ? DB.shared.recent(limit: 40) : makeSamples().map(\.item)
         state.boards = [Board(id: 1, name: "Prompts", colorHex: "#FF8A3D"), Board(id: 2, name: "Useful Links", colorHex: "#4D8DFF")]

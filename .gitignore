@@ -1,5 +1,7 @@
 .build/
 dist/
+# CopyPasta Dev's data (build.sh): it records what you copy
+.context/
 .DS_Store
 __pycache__/
 *.py[cod]
@@ -9,3 +11,4 @@ __pycache__/
 *.p8
 *.cer
 sparkle_private_key*
+.env*

@@ -9,12 +9,11 @@ enum RenameMigration {
     private static let oldBundleID = "com.marclamy.pastey"
 
     static func run() {
-        guard Bundle.main.bundleIdentifier == "com.marclamy.copypasta" else { return }
+        guard Bundle.main.bundleIdentifier == AppIdentity.installed else { return }
         copySettings()
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        moveHistory(from: support.appendingPathComponent("Pastey", isDirectory: true),
-                    to: support.appendingPathComponent("CopyPasta", isDirectory: true),
-                    beforeMoving: quitOldApp)
+        let new = AppIdentity.dataFolder
+        moveHistory(from: new.deletingLastPathComponent().appendingPathComponent("Pastey", isDirectory: true),
+                    to: new, beforeMoving: quitOldApp)
     }
 
     /// Pastey's folder becomes CopyPasta's, unless CopyPasta already has a history.

@@ -1,0 +1,22 @@
+# scripts/check.sh on every PR, before a merge publishes it. No condition and no path filter: the
+# branch rule on main waits for the `check` job, and one that's skipped would never report.
+name: CI
+
+on: pull_request
+
+permissions:
+  contents: read
+
+# A push to the PR stops the last commit's run, which would otherwise wait for a Mac too.
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-26 # the release's runner, so its Xcode too
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: brew install shellcheck actionlint
+      - run: scripts/check.sh

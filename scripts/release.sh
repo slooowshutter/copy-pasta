@@ -132,12 +132,15 @@ fi
 step "Build"
 HARDENED=""
 [[ -n "$DEVELOPER_ID" ]] && HARDENED=1
-COPYPASTA_VERSION="$RELEASE_VERSION" COPYPASTA_BUILD="$BUILD" COPYPASTA_UNIVERSAL=1 \
+COPYPASTA_RELEASE=1 COPYPASTA_VERSION="$RELEASE_VERSION" COPYPASTA_BUILD="$BUILD" COPYPASTA_UNIVERSAL=1 \
     COPYPASTA_SIGN_IDENTITY="${DEVELOPER_ID:--}" COPYPASTA_HARDENED_RUNTIME="$HARDENED" \
     COPYPASTA_SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-}" \
     ./build.sh
 ARCHS="$(lipo -archs "$APP/Contents/MacOS/CopyPasta")"
 [[ " $ARCHS " == *" arm64 "* && " $ARCHS " == *" x86_64 "* ]] || die "not a universal binary ($ARCHS)"
+# With any other identifier, everybody's app would open an empty history (AppIdentity.swift).
+APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
+[[ "$APP_ID" == com.marclamy.copypasta ]] || die "the app's identifier is $APP_ID, not com.marclamy.copypasta"
 if [[ -n "$DEVELOPER_ID" ]]; then
     INFO="$(codesign -dvv "$APP" 2>&1)"
     grep -q 'Authority=Developer ID Application' <<<"$INFO" || die "not signed with a Developer ID Application certificate"
@@ -145,7 +148,7 @@ if [[ -n "$DEVELOPER_ID" ]]; then
     grep -q '^Timestamp=' <<<"$INFO" || die "no secure timestamp"
     # The default designated requirement names the team, so macOS keeps CopyPasta's privacy
     # permissions across updates without trusting any other app with the same identifier.
-    codesign -d -r- "$APP" 2>&1 | grep -q 'certificate leaf\[subject.OU\]' || die "the designated requirement doesn't pin the team"
+    grep -q 'certificate leaf\[subject.OU\]' <<<"$(codesign -d -r- "$APP" 2>&1)" || die "the designated requirement doesn't pin the team"
 fi
 
 # --- Notarize ----------------------------------------------------------------------------------

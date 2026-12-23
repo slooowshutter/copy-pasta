@@ -3,7 +3,8 @@
 #   version   which version this push is, if any: the last release's X.Y.(Z+1), or Info.plist's
 #             CFBundleShortVersionString when that's higher (set it to 0.2.0 in a PR to release
 #             0.2.0). Skipped when nothing that goes into the app changed since the last release
-#             (docs, tests, CI), or the commit is already released (re-run of an old push).
+#             (docs, tests, CI, Claude's settings), or the commit is already released (re-run of
+#             an old push).
 #   release   tests, builds a universal app, signs it with Developer ID, notarizes and staples it,
 #             makes the DMG and the Sparkle appcast (scripts/release.sh), publishes the GitHub
 #             release and its vX.Y.Z tag with both, then bumps the Homebrew cask in
@@ -54,7 +55,8 @@ jobs:
             echo "::notice::Already released in $LAST"; exit 0
           fi
           # Only what goes into CopyPasta.app (and how it's built) makes an update.
-          if git diff --quiet "$LAST" HEAD -- . ':!*.md' ':!docs' ':!Tests' ':!dictation' ':!packaging' ':!.github'; then
+          if git diff --quiet "$LAST" HEAD -- . ':!*.md' ':!docs' ':!Tests' ':!dictation' ':!packaging' ':!.github' \
+              ':!.claude' ':!.gitignore' ':!scripts/check.sh' ':!scripts/stop-hook.sh'; then
             echo "::notice::Nothing in the app changed since $LAST: no update"; exit 0
           fi
           PLIST_VERSION="$(python3 -c 'import plistlib; print(plistlib.load(open("Info.plist", "rb"))["CFBundleShortVersionString"])')"

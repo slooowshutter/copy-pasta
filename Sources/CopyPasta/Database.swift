@@ -62,8 +62,7 @@ final class DB {
     static let shared = DB(path: supportDir.appendingPathComponent("copypasta.db").path)
 
     static let supportDir: URL = {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("CopyPasta", isDirectory: true)
+        let dir = AppIdentity.dataFolder
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
@@ -696,7 +695,7 @@ func sha256(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
-/// Lightweight diagnostic log at ~/Library/Application Support/CopyPasta/copypasta.log.
+/// Lightweight diagnostic log: copypasta.log, next to the database.
 func plog(_ msg: String) {
     let line = "\(ISO8601DateFormatter().string(from: Date()))  \(msg)\n"
     guard let data = line.data(using: .utf8) else { return }

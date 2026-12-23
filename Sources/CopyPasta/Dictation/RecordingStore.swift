@@ -98,13 +98,7 @@ final class RecordingStore {
     init(fileManager: FileManager = .default, rootDirectory: URL? = nil) {
         self.fileManager = fileManager
 
-        let applicationSupport = fileManager.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? fileManager.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support", isDirectory: true)
-        let root = rootDirectory ?? applicationSupport
-            .appendingPathComponent(DictationStorage.folder, isDirectory: true)
+        let root = rootDirectory ?? DictationStorage.root
 
         self.rootDirectory = root
         self.recordingsDirectory = root
