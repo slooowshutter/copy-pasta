@@ -858,10 +858,23 @@ private struct ShortcutsPane: View {
                 warning("\(settings.shortcut(action).glyphs) is already used by another app, so \(action.title) won't work. Quit that app, or record a different shortcut.")
             }
 
-            Text("Paste and Edit Text work in the panel. To change the shortcuts for CopyPasta or dictation, click one and press the new keys. Esc cancels.")
+            Text("Return and ⌘E work in the panel. Click the activation or dictation shortcut to change it. Esc cancels.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 7) {
+                Card {
+                    SettingRow(title: "Paste plain text in any app") {
+                        StaticShortcut(glyphs: "⌘V")
+                        Toggle("", isOn: $settings.plainTextPaste).labelsHidden().toggleStyle(.switch)
+                    }
+                }
+                Text("Hold Option (⌥⌘V) to keep formatting. Requires Accessibility access.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             VStack(alignment: .leading, spacing: 7) {
                 SectionLabel(text: "Copy Tricks")

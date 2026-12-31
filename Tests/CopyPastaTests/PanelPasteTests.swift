@@ -35,15 +35,19 @@ final class PanelPasteTests: XCTestCase {
         XCTAssertEqual(board.data(forType: .html), html)
     }
 
-    func testCopyKeepsLinkFormattingAndTheNextPasteIsPlain() {
+    func testCopyAndPasteBothDefaultToThePlainURL() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let html = Data(#"<a href="https://example.com">Example</a>"#.utf8)
         let link = Capture(kind: .link, plainText: "https://example.com", html: html, contentHash: "link")
         let panel = makePanel(for: link, on: board)
 
-        panel.copy(panel.state.selectedItems)
+        panel.commitSelection(modifiers: .option)
         XCTAssertEqual(board.data(forType: .html), html)
+
+        panel.copy(panel.state.selectedItems)
+        XCTAssertEqual(board.string(forType: .string), "https://example.com")
+        XCTAssertNil(board.data(forType: .html))
 
         panel.paste(panel.state.selectedItems)
         XCTAssertEqual(board.string(forType: .string), "https://example.com")

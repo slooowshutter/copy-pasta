@@ -544,7 +544,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     /// Pasteboard only (⌘C, context menu "Copy").
     func copy(_ items: [ClipItem]) {
-        deliver(items, andPaste: false, withFormatting: true)
+        deliver(items, andPaste: false, withFormatting: false)
     }
 
     /// What a right-click acts on: the whole selection if the card is part of it

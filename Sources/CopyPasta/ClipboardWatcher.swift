@@ -31,6 +31,8 @@ final class ClipboardWatcher {
         lastChange = pasteboard.changeCount
     }
 
+    var hasSeenCurrentChange: Bool { lastChange == pasteboard.changeCount }
+
     private enum Content {
         case ready(Capture)
         case image(Data)  // raw PNG/TIFF, processed on imageQueue
@@ -38,7 +40,7 @@ final class ClipboardWatcher {
 
     private func tick() {
         let pb = pasteboard
-        guard pb.changeCount != lastChange else { return }
+        guard !hasSeenCurrentChange else { return }
         lastChange = pb.changeCount
         guard !isPaused else { return }
 
@@ -134,9 +136,9 @@ final class ClipboardWatcher {
 
     /// Whitespace, plus U+FFFC: the placeholder rich-text apps put in the plain text
     /// where an inline image sits (copying just an image from Word/Pages/Notes).
-    private static let blank = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FFFC}"))
+    static let blank = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FFFC}"))
 
-    private static func isLink(_ s: String) -> Bool {
+    static func isLink(_ s: String) -> Bool {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.contains(where: \.isWhitespace), let url = URL(string: t) else { return false }
         return url.scheme == "http" || url.scheme == "https"

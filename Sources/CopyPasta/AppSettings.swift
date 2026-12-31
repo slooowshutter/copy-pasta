@@ -102,6 +102,7 @@ final class AppSettings: ObservableObject {
     static let shared = AppSettings()
 
     var onMenuBarChange: ((Bool) -> Void)?
+    var onPlainTextPasteChange: ((Bool) -> Void)?
     /// Re-registers that action's global hotkey with its saved shortcut; false if another app holds it.
     var onShortcutChange: ((ShortcutAction) -> Bool)?
 
@@ -116,6 +117,10 @@ final class AppSettings: ObservableObject {
     @Published var soundEffects: Bool { didSet { d.set(soundEffects, forKey: Keys.sound) } }
     /// Enter / double-click pastes into the frontmost app (needs Accessibility), not just copies.
     @Published var pasteDirectly: Bool { didSet { d.set(pasteDirectly, forKey: Keys.pasteDirectly) } }
+    @Published var plainTextPaste: Bool { didSet {
+        d.set(plainTextPaste, forKey: Keys.plainTextPaste)
+        if plainTextPaste != oldValue { onPlainTextPasteChange?(plainTextPaste) }
+    } }
     @Published var glassStyle: GlassStyle { didSet { d.set(glassStyle.rawValue, forKey: Keys.glassStyle) } }
     /// Hold ⌘ and tap C twice: translate (French ↔ English). Three times: fix typos.
     @Published var translateOnDoubleCopy: Bool { didSet { d.set(translateOnDoubleCopy, forKey: Keys.translate) } }
@@ -141,6 +146,7 @@ final class AppSettings: ObservableObject {
         static let menuBar = "showInMenuBar"
         static let sound = "soundEffects"
         static let pasteDirectly = "pasteDirectly"
+        static let plainTextPaste = "plainTextPaste"
         static let glassStyle = "glassStyle"
         static let keepHistory = "keepHistory"
         static let translate = "translateOnDoubleCopy"
@@ -153,6 +159,7 @@ final class AppSettings: ObservableObject {
             Keys.menuBar: true,
             Keys.sound: false,
             Keys.pasteDirectly: true,
+            Keys.plainTextPaste: !AppIdentity.isDevApp, // The installed app handles ⌘V alongside Dev.
             Keys.glassStyle: GlassStyle.off.rawValue,
             Keys.keepHistory: KeepHistory.month.rawValue,
             Keys.translate: true,
@@ -164,6 +171,7 @@ final class AppSettings: ObservableObject {
         showInMenuBar = d.bool(forKey: Keys.menuBar)
         soundEffects = d.bool(forKey: Keys.sound)
         pasteDirectly = d.bool(forKey: Keys.pasteDirectly)
+        plainTextPaste = d.bool(forKey: Keys.plainTextPaste)
         glassStyle = GlassStyle(rawValue: d.integer(forKey: Keys.glassStyle)) ?? .off
         keepHistory = KeepHistory(rawValue: d.integer(forKey: Keys.keepHistory)) ?? .month
         translateOnDoubleCopy = d.bool(forKey: Keys.translate)
