@@ -836,6 +836,14 @@ private struct ShortcutsPane: View {
             Card {
                 shortcutRow(.activate)
                 RowDivider()
+                SettingRow(title: "Paste as Plain Text") {
+                    StaticShortcut(glyphs: "↩")
+                }
+                RowDivider()
+                SettingRow(title: "Paste with Formatting") {
+                    StaticShortcut(glyphs: "⌥↩")
+                }
+                RowDivider()
                 SettingRow(title: "Edit Text") {
                     StaticShortcut(glyphs: "⌘E")
                 }
@@ -850,7 +858,7 @@ private struct ShortcutsPane: View {
                 warning("\(settings.shortcut(action).glyphs) is already used by another app, so \(action.title) won't work. Quit that app, or record a different shortcut.")
             }
 
-            Text("Click a shortcut, then press the keys you want; esc cancels. Edit Text (⌘E) works on the selected item while the panel is open. Dictation works in any app.")
+            Text("Paste and Edit Text work in the panel. To change the shortcuts for CopyPasta or dictation, click one and press the new keys. Esc cancels.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

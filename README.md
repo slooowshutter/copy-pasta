@@ -6,7 +6,7 @@ A clipboard history manager for macOS, an open-source take on [Paste.app](https:
 
 - **Clipboard history** — text, links, images and files; search covers all of it
 - **Boards** — organize snippets into pinboards (Prompts, Code, Useful Links, …)
-- **Quick paste** — `⇧⌘V` opens the panel; type to search, `Enter` pastes straight into the app you were in
+- **Quick paste** — `⇧⌘V` opens the panel. Type to search, then press `Enter` for plain text or `⌥Enter` to keep formatting
 - **Multi-select** — `Shift`-click or `⇧←/→` a range, `⌘`-click to add or remove one card, paste them all at once: the texts join into one (in order, blank line between), images and files come along as files, like a Finder copy
 - **Drag and drop** — drag a card into any app, or onto a pinboard tab to pin it
 - **Configurable retention** — keep history a day, week, month, year, or forever
@@ -57,7 +57,8 @@ The panel slides up from the bottom of the screen, over the Dock, without taking
 - **`⇧⌘V`** — open / close the panel (rebindable in Settings › Shortcuts)
 - **Type** (or `⌘F`) — search card titles, text and source apps across Clipboard and every pinboard. Title matches come first. Each result shows where it lives. `Esc` returns to your original tab. Recordings searches its own transcripts.
 - **`← →`** — move between cards; **`⌘← ⌘→`** — switch tabs
-- **`Enter`** / double-click — paste the selection into the app you were in
+- **`Enter`** / double-click — paste into the app you were in. Text and links paste as plain text. Images and files stay intact.
+- **`⌥Enter`** / Option-double-click — paste a card with its original formatting. You can also right-click it and choose **Paste with Formatting**.
 - **`Shift`-click** / **`⇧← →`** — select a range to paste together
 - **`⌘`-click** — add a card to the selection, or take it out
 - **`⌘E`** — edit the selected text item; **`⌘⌫`** — delete the selection

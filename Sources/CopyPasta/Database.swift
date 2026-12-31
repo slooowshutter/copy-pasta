@@ -29,6 +29,8 @@ struct ClipItem: Identifiable, Equatable {
     /// Where this copy lives. A history card and its pins have separate ids and titles.
     var boardID: Int64?
 
+    var hasFormatting: Bool { rtf != nil || html != nil }
+
     static func == (lhs: ClipItem, rhs: ClipItem) -> Bool { lhs.id == rhs.id }
 }
 
@@ -593,14 +595,15 @@ final class DB {
 
     // MARK: - Pasteboard write-back
 
-    func copyToPasteboard(_ item: ClipItem) {
-        let pb = NSPasteboard.general
+    func copyToPasteboard(_ item: ClipItem, on pb: NSPasteboard, withFormatting: Bool) {
         pb.clearContents()
         switch item.kind {
         case .text, .link:
             if let s = item.plainText { pb.setString(s, forType: .string) }
-            if let rtf = item.rtf { pb.setData(rtf, forType: .rtf) }
-            if let html = item.html { pb.setData(html, forType: .html) }
+            if withFormatting {
+                if let rtf = item.rtf { pb.setData(rtf, forType: .rtf) }
+                if let html = item.html { pb.setData(html, forType: .html) }
+            }
         case .image:
             if let path = item.imagePath,
                let data = try? Data(contentsOf: DB.imagesDir.appendingPathComponent(path)) {
@@ -619,7 +622,7 @@ final class DB {
     /// by blank lines, since an app reads a single text off the clipboard. Images and
     /// files ride along as one file each, the way Finder copies several files: an app
     /// that takes both (Slack, Mail, a browser) inserts the text and attaches the files.
-    func copyToPasteboard(_ items: [ClipItem]) {
+    func copyToPasteboard(_ items: [ClipItem], on pb: NSPasteboard) {
         let texts = items.filter { $0.kind == .text || $0.kind == .link }.compactMap(\.plainText)
         var entries: [NSPasteboardItem] = []
         if !texts.isEmpty {
@@ -634,7 +637,6 @@ final class DB {
             case .file: entries += item.filePaths.map { Self.fileEntry(URL(fileURLWithPath: $0)) }
             }
         }
-        let pb = NSPasteboard.general
         pb.clearContents()
         pb.writeObjects(entries)
     }
