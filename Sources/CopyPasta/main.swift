@@ -96,6 +96,7 @@ if CommandLine.arguments.dropFirst().first == "import-paste" {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let watcher = ClipboardWatcher()
+    @MainActor lazy var pasteShortcuts = PasteShortcuts(watcher: watcher)
     let copyTricks = CopyTricks()
     @MainActor lazy var dictation = DictationController() // created at launch, on the main actor
     private var dictationPhase: DictationPhase = .idle
@@ -124,6 +125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.panelController.state.reload(keepPosition: true)
         }
         watcher.start()
+        settings.onPlainTextPasteChange = { [weak self] enabled in
+            MainActor.assumeIsolated { self?.pasteShortcuts.setEnabled(enabled) }
+        }
+        MainActor.assumeIsolated { pasteShortcuts.setEnabled(settings.plainTextPaste) }
         copyTricks.start()
         MainActor.assumeIsolated { startDictation() } // before the status item: its menu holds dictation's items
 
@@ -205,6 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @MainActor func applicationWillTerminate(_ notification: Notification) {
+        pasteShortcuts.setEnabled(false)
         dictation.shutdown() // saves a recording in progress, for retry next launch
     }
 

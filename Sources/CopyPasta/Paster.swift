@@ -5,6 +5,9 @@ import Carbon
 /// app the user was in. Posting key events needs Accessibility permission — without
 /// it they're silently dropped, so callers check `isTrusted` first.
 enum Paster {
+    /// A panel paste already picked its format. The global shortcut must let it through.
+    static let eventTag: Int64 = 0x43505041535441
+
     static var isTrusted: Bool { AXIsProcessTrusted() }
 
     /// Shows the system "allow Accessibility" prompt, which also lists CopyPasta in
@@ -24,6 +27,7 @@ enum Paster {
             for keyDown in [true, false] {
                 let event = CGEvent(keyboardEventSource: source, virtualKey: v, keyDown: keyDown)
                 event?.flags = .maskCommand
+                event?.setIntegerValueField(.eventSourceUserData, value: eventTag)
                 event?.post(tap: .cgSessionEventTap)
             }
             done?()
@@ -38,7 +42,7 @@ enum Paster {
 
     /// The key that types "v" with ⌘ held in the current layout — not always the ANSI
     /// V key (Dvorak). Falls back to ANSI V if the layout has no Unicode key data.
-    private static func keyCodeForV() -> CGKeyCode {
+    static func keyCodeForV() -> CGKeyCode {
         let fallback = CGKeyCode(kVK_ANSI_V)
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
               let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)

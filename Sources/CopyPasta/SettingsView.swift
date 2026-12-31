@@ -836,6 +836,14 @@ private struct ShortcutsPane: View {
             Card {
                 shortcutRow(.activate)
                 RowDivider()
+                SettingRow(title: "Paste as Plain Text") {
+                    StaticShortcut(glyphs: "↩")
+                }
+                RowDivider()
+                SettingRow(title: "Paste with Formatting") {
+                    StaticShortcut(glyphs: "⌥↩")
+                }
+                RowDivider()
                 SettingRow(title: "Edit Text") {
                     StaticShortcut(glyphs: "⌘E")
                 }
@@ -850,10 +858,23 @@ private struct ShortcutsPane: View {
                 warning("\(settings.shortcut(action).glyphs) is already used by another app, so \(action.title) won't work. Quit that app, or record a different shortcut.")
             }
 
-            Text("Click a shortcut, then press the keys you want; esc cancels. Edit Text (⌘E) works on the selected item while the panel is open. Dictation works in any app.")
+            Text("Return and ⌘E work in the panel. Click the activation or dictation shortcut to change it. Esc cancels.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 7) {
+                Card {
+                    SettingRow(title: "Paste plain text in any app") {
+                        StaticShortcut(glyphs: "⌘V")
+                        Toggle("", isOn: $settings.plainTextPaste).labelsHidden().toggleStyle(.switch)
+                    }
+                }
+                Text("Hold Option (⌥⌘V) to keep formatting. Requires Accessibility access.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             VStack(alignment: .leading, spacing: 7) {
                 SectionLabel(text: "Copy Tricks")

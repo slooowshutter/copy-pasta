@@ -6,7 +6,8 @@ A clipboard history manager for macOS, an open-source take on [Paste.app](https:
 
 - **Clipboard history** — text, links, images and files; search covers all of it
 - **Boards** — organize snippets into pinboards (Prompts, Code, Useful Links, …)
-- **Quick paste** — `⇧⌘V` opens the panel; type to search, `Enter` pastes straight into the app you were in
+- **Plain text by default** — `⌘V` pastes text without formatting across apps. Use `⌥⌘V` to keep the original style.
+- **Quick paste** — `⇧⌘V` opens the panel. Type to search, then press `Enter` for plain text or `⌥Enter` to keep formatting
 - **Multi-select** — `Shift`-click or `⇧←/→` a range, `⌘`-click to add or remove one card, paste them all at once: the texts join into one (in order, blank line between), images and files come along as files, like a Finder copy
 - **Drag and drop** — drag a card into any app, or onto a pinboard tab to pin it
 - **Configurable retention** — keep history a day, week, month, year, or forever
@@ -40,7 +41,7 @@ That builds CopyPasta, copies it to `/Applications` and launches it. From then o
 
 CopyPasta has no dock icon — it runs from the menu bar. Press `⇧⌘V` to open it.
 
-The first time you press `Enter`, macOS asks to give CopyPasta **Accessibility** access. CopyPasta needs it to type `⌘V` into your app for you. Without it, `Enter` only copies the item and you paste it yourself. You can turn auto-paste off in Settings › General.
+Grant CopyPasta **Accessibility** access in Settings › Shortcuts to use plain-text paste across apps. Without access, `⌘V` works as usual and `Enter` in the panel copies the item for you to paste yourself. You can turn panel auto-paste off in Settings › General.
 
 ### Accessibility permission
 
@@ -50,6 +51,8 @@ To keep the permission across rebuilds, sign with a certificate. `build.sh` pick
 
 ## Usage
 
+With CopyPasta running, press **`⌘V`** for plain text or **`⌥⌘V`** to keep formatting. CopyPasta puts plain text on the clipboard just for the paste, then restores the original if you haven't copied anything else. Files, images, private copies from password managers and other apps’ Paste menus keep their usual behavior. Pause watching or turn off **Paste plain text in any app** in Settings › Shortcuts to leave both keys to your apps.
+
 The panel slides up from the bottom of the screen, over the Dock, without taking you out of the app you're in. Each copy is a card, colored after the app it came from: text keeps its formatting, links show their site, images their size, files their names.
 
 ![Every kind of card: rich text, links, images, files, code, messages](docs/images/cards.png)
@@ -57,7 +60,9 @@ The panel slides up from the bottom of the screen, over the Dock, without taking
 - **`⇧⌘V`** — open / close the panel (rebindable in Settings › Shortcuts)
 - **Type** (or `⌘F`) — search card titles, text and source apps across Clipboard and every pinboard. Title matches come first. Each result shows where it lives. `Esc` returns to your original tab. Recordings searches its own transcripts.
 - **`← →`** — move between cards; **`⌘← ⌘→`** — switch tabs
-- **`Enter`** / double-click — paste the selection into the app you were in
+- **`Enter`** / double-click — paste into the app you were in. Text and links paste as plain text. Images and files stay intact.
+- **`⌥Enter`** / Option-double-click — paste a card with its original formatting. You can also right-click it and choose **Paste with Formatting**.
+- **`⌘C`** — copy the selection from the panel. Text and links go on the clipboard as plain text, with the original formatting still available in history.
 - **`Shift`-click** / **`⇧← →`** — select a range to paste together
 - **`⌘`-click** — add a card to the selection, or take it out
 - **`⌘E`** — edit the selected text item; **`⌘⌫`** — delete the selection
@@ -152,7 +157,7 @@ CopyPasta --snapshot    # debug builds: render the panel to copypasta-panel.png 
 CopyPasta --settings    # debug builds: open Settings and render it to copypasta-settings.png
 ```
 
-**CopyPasta Dev** is a separate app, so a branch can't touch your history. It runs beside the CopyPasta you use (its menu bar icon says Dev), and has its own history, in `.context/data`, settings, API keys, permissions and shortcuts (`⌃⇧⌘V` and `⌃⌥⇧⌘Space`). It starts empty, and records what you copy while it runs. If you give it Accessibility access too, both apps answer Copy Tricks: turn them off in one.
+**CopyPasta Dev** is a separate app, so a branch can't touch your history. It runs beside the CopyPasta you use (its menu bar icon says Dev), and has its own history, in `.context/data`, settings, API keys, permissions and shortcuts (`⌃⇧⌘V` and `⌃⌥⇧⌘Space`). It starts empty, and records what you copy while it runs. Global plain-text paste is off by default in Dev. Enable it in only one copy at a time. If you give Dev Accessibility access too, both apps answer Copy Tricks, so turn them off in one.
 
 Only the app in a release, or from `./build.sh install`, opens `~/Library/Application Support/CopyPasta`. `install` refuses anything that isn't on `main`, because a change to the database couldn't be undone there. Tests and debug builds use a throwaway folder, or the one in `COPYPASTA_DATA_DIR`, and stop if that's the real one.
 

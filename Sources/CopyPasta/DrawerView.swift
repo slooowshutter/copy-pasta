@@ -102,7 +102,7 @@ struct DrawerView: View {
                 }
                 Text(hintText)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(state.selectedIndices.count > 1 ? .secondary : .tertiary)
+                    .foregroundStyle(.secondary)
                     .padding(.bottom, 8)
             }
             .padding(.top, 12)
@@ -166,8 +166,10 @@ struct DrawerView: View {
             return "\(n) selected   ⇧← → adjust   ⏎ paste all   ⌘C copy all   ⌘T rename all\(state.searchOpen ? "" : "   ⌘⌫ delete")   esc"
         }
         if state.showingRecordings { return RecordingsTab.hint }
-        if state.searchOpen { return "← → navigate   ⇧← → multiselect   ⏎ paste   ⌘E edit   ⌘T rename   esc clear search" }
-        return "type to search   ← → navigate   ⇧← → multiselect   ⌘← ⌘→ boards   ⏎ paste   ⌘E edit   ⌘T rename   esc close"
+        let paste = state.selectedItems.first?.hasFormatting == true
+            ? "⏎ paste plain text   ⌥⏎ keep formatting" : "⏎ paste"
+        if state.searchOpen { return "← → navigate   ⇧← → multiselect   \(paste)   ⌘E edit   ⌘T rename   esc clear search" }
+        return "type to search   ← → navigate   ⇧← → multiselect   ⌘← ⌘→ boards   \(paste)   ⌘E edit   ⌘T rename   esc close"
     }
 
     private var emptyMessage: String {
@@ -386,7 +388,12 @@ struct DrawerView: View {
         // Right-clicking a card in a multi-selection acts on all of it, like Finder.
         let targets = ctrl.targets(forCardAt: index)
         let count = targets.count > 1 ? " \(targets.count) Items" : ""
-        Button("Paste\(count)") { ctrl.paste(targets) }
+        if targets.count == 1, item.hasFormatting {
+            Button("Paste as Plain Text") { ctrl.paste(targets) }
+            Button("Paste with Formatting") { ctrl.paste(targets, withFormatting: true) }
+        } else {
+            Button("Paste\(count)") { ctrl.paste(targets) }
+        }
         Button("Copy\(count)") { ctrl.copy(targets) }
         Button("Rename\(count)") { ctrl.beginTitling(at: index) }
         Divider()

@@ -433,7 +433,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             state.selectSingle(min(state.lastIndex, state.selection + 1))
             return nil
         case 36: // return — paste the whole selection
-            commitSelection()
+            commitSelection(modifiers: event.modifierFlags)
             return nil
         case 51 where cmd && !state.searchOpen: // cmd+delete — delete the selection (in search: edits the query)
             deleteSelection()
@@ -442,7 +442,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             if searchHasFocus, let editor = panel.firstResponder as? NSText, editor.selectedRange.length > 0 {
                 return event
             }
-            deliver(state.selectedItems, andPaste: false)
+            copy(state.selectedItems)
             return nil
         case 45 where cmd: // cmd+N — new text item
             newTextItem()
@@ -519,7 +519,9 @@ final class PanelController: NSObject, NSWindowDelegate {
         if let last = lastClick, now.timeIntervalSince(last.at) < NSEvent.doubleClickInterval,
            abs(location.x - last.location.x) <= 4, abs(location.y - last.location.y) <= 4 {
             lastClick = nil
-            if let item = state.items.first(where: { $0.id == last.id }) { paste([item]) }
+            if let item = state.items.first(where: { $0.id == last.id }) {
+                paste([item], withFormatting: NSEvent.modifierFlags.contains(.option))
+            }
             return
         }
         lastClick = (state.items[index].id, now, location)
@@ -530,19 +532,19 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Enter: paste the whole selection.
-    func commitSelection() {
-        paste(state.selectedItems)
+    /// Return pastes plain text. Option-Return keeps the card's original formatting.
+    func commitSelection(modifiers: NSEvent.ModifierFlags = []) {
+        paste(state.selectedItems, withFormatting: modifiers.contains(.option))
     }
 
     /// Put items on the pasteboard, close, and paste into the app the user was in.
-    func paste(_ items: [ClipItem]) {
-        deliver(items, andPaste: true)
+    func paste(_ items: [ClipItem], withFormatting: Bool = false) {
+        deliver(items, andPaste: true, withFormatting: withFormatting)
     }
 
     /// Pasteboard only (⌘C, context menu "Copy").
     func copy(_ items: [ClipItem]) {
-        deliver(items, andPaste: false)
+        deliver(items, andPaste: false, withFormatting: false)
     }
 
     /// What a right-click acts on: the whole selection if the card is part of it
@@ -552,15 +554,14 @@ final class PanelController: NSObject, NSWindowDelegate {
         return state.selectedIndices.contains(index) ? state.selectedItems : [state.items[index]]
     }
 
-    /// One item keeps its rich/image/file flavors. Several: texts joined into one,
-    /// images and files as files alongside (see DB.copyToPasteboard(_:)).
-    private func deliver(_ items: [ClipItem], andPaste: Bool) {
+    /// Formatting affects only the outgoing text. Keep the original card in history.
+    private func deliver(_ items: [ClipItem], andPaste: Bool, withFormatting: Bool) {
         guard !items.isEmpty else { return }
         if items.count == 1 {
-            DB.shared.copyToPasteboard(items[0])
+            DB.shared.copyToPasteboard(items[0], on: watcher.pasteboard, withFormatting: withFormatting)
             if !watcher.isPaused { DB.shared.bumpToHistory(items[0]) }
         } else {
-            DB.shared.copyToPasteboard(items)
+            DB.shared.copyToPasteboard(items, on: watcher.pasteboard)
         }
         watcher.skipCurrentChange() // not a new copy: no combined-text junk item, no re-crediting the frontmost app
         // ⌘V only once the panel is gone: until then it has keyboard focus.
@@ -769,8 +770,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// then close, and paste if asked.
     private func deliverText(_ text: String?, andPaste: Bool) {
         guard let text, !text.isEmpty else { return NSSound.beep() }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        watcher.pasteboard.clearContents()
+        watcher.pasteboard.setString(text, forType: .string)
         hide { [weak self] in if andPaste { self?.pasteIntoFrontApp() } }
     }
 
